@@ -275,9 +275,15 @@ struct Index {
   }
 
   private assessmentLabel(item: AssessmentRecord): string {
-    const kind = item.type === 'monthly' ? '月度小测' : '定级评估';
-    const before = item.levelBefore && item.levelBefore.length ? item.levelBefore : '—';
-    return localDate(item.finishedAt) + ' · ' + kind + ' · ' + before + ' → ' + item.levelSuggested;
+    const date = localDate(item.finishedAt);
+    if (item.type === 'monthly') {
+      return date + ' · 月度小测 · 结果 ' + item.levelSuggested;
+    }
+    const finalLevel = item.externalLevel ? item.externalLevel : item.levelSuggested;
+    if (item.externalLevel && item.externalLevel !== item.levelSuggested) {
+      return date + ' · 定级评估 · 结果 ' + finalLevel + '（估测建议 ' + item.levelSuggested + '）';
+    }
+    return date + ' · 定级评估 · 结果 ' + finalLevel;
   }
 
   private async beginSession(): Promise<void> {
@@ -679,7 +685,7 @@ struct Index {
     Row({ space: 8 }) {
       this.statCell(this.statStreak + ' 天', '连续学习')
       this.statCell(this.statStudyDays + ' 天', '累计学习')
-      this.statCell('约 ' + this.statMinutes + ' 分钟', '累计时长')
+      this.statCell(this.statMinutes + ' 分钟', '累计时长（约）')
     }.padding(14).width('100%').backgroundColor('#F2F7F8').borderRadius(12)
       .margin({ top: 8 })
     Column({ space: 10 }) {
@@ -708,9 +714,11 @@ struct Index {
               .backgroundColor(cell.inMonth ? this.heatColor(cell.level) : '#00000000')
               .borderRadius(7)
               .border({ width: cell.isToday ? 2 : 0, color: '#18364A' })
-          }, (cell: HeatCell, cellIndex: number) => weekIndex + '-' + cellIndex)
+          }, (cell: HeatCell, cellIndex: number) =>
+            (cell.date ? cell.date : 'pad-' + cellIndex) + '-' + cell.level + (cell.isToday ? '-t' : ''))
         }.width('100%').justifyContent(FlexAlign.SpaceBetween)
-      }, (week: HeatCell[], weekIndex: number) => 'week-' + weekIndex)
+      }, (week: HeatCell[], weekIndex: number) =>
+        this.viewYear + '-' + this.viewMonth + '-w' + weekIndex + '-' + (week[0].date ? week[0].date : 'pad'))
       Row({ space: 5 }) {
         Text('少').fontSize(12).fontColor('#617483')
         ForEach([0, 1, 2, 3, 4], (level: number) => {

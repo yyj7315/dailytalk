@@ -53,6 +53,7 @@ export interface AssessmentRecord {
   finishedAt: number;
   levelBefore: string;
   levelSuggested: string;
+  externalLevel: string;
   vocabScore: number;
 }
 
@@ -195,15 +196,25 @@ export class DailyRepository {
 
   async getAssessments(): Promise<AssessmentRecord[]> {
     if (!this.store) throw new Error('Storage unavailable');
-    const result = await this.store.querySql('SELECT type,finishedAt,levelBefore,levelSuggested,vocabScore FROM assessments ORDER BY finishedAt DESC');
+    const result = await this.store.querySql('SELECT type,finishedAt,levelBefore,levelSuggested,vocabScore,reportJson FROM assessments ORDER BY finishedAt DESC');
     const records: AssessmentRecord[] = [];
-    while (result.goToNextRow()) records.push({
-      type: result.getString(result.getColumnIndex('type')),
-      finishedAt: result.getLong(result.getColumnIndex('finishedAt')),
-      levelBefore: result.getString(result.getColumnIndex('levelBefore')),
-      levelSuggested: result.getString(result.getColumnIndex('levelSuggested')),
-      vocabScore: result.getLong(result.getColumnIndex('vocabScore'))
-    });
+    while (result.goToNextRow()) {
+      let externalLevel = '';
+      try {
+        const report = JSON.parse(result.getString(result.getColumnIndex('reportJson'))) as PlacementReport;
+        externalLevel = report.externalLevel ? report.externalLevel : '';
+      } catch (error) {
+        console.error('Parse assessment report failed: ' + String(error));
+      }
+      records.push({
+        type: result.getString(result.getColumnIndex('type')),
+        finishedAt: result.getLong(result.getColumnIndex('finishedAt')),
+        levelBefore: result.getString(result.getColumnIndex('levelBefore')),
+        levelSuggested: result.getString(result.getColumnIndex('levelSuggested')),
+        externalLevel: externalLevel,
+        vocabScore: result.getLong(result.getColumnIndex('vocabScore'))
+      });
+    }
     result.close();
     return records;
   }
