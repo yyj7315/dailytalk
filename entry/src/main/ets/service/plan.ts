@@ -8,7 +8,7 @@ export interface PlanResource {
 }
 export interface PlanLog {
   date: string; skill: string; resourceId: string; completedAt: number;
-  ratingType: string; ratingValue: string;
+  ratingType: string; ratingValue: string; plannedMinutes?: number;
 }
 export interface PlanTask {
   skill: string; title: string; minutes: number; resource: PlanResource | null;

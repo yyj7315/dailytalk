@@ -48,6 +48,14 @@ export interface PlacementReport {
   knownWords: number;
 }
 
+export interface AssessmentRecord {
+  type: string;
+  finishedAt: number;
+  levelBefore: string;
+  levelSuggested: string;
+  vocabScore: number;
+}
+
 const CREATE_SQL: string[] = [
   'CREATE TABLE IF NOT EXISTS words (id INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE, phonetic TEXT, translation TEXT NOT NULL, pos TEXT, rank INTEGER NOT NULL, band INTEGER NOT NULL, spoken INTEGER NOT NULL, bnc INTEGER, frq INTEGER, oxford INTEGER, collins INTEGER)',
   'CREATE TABLE IF NOT EXISTS word_progress (wordId INTEGER PRIMARY KEY, status TEXT NOT NULL, stage INTEGER NOT NULL DEFAULT 0, ease REAL NOT NULL DEFAULT 2.5, dueAt INTEGER, lastReviewedAt INTEGER, reviewCount INTEGER NOT NULL DEFAULT 0, lapseCount INTEGER NOT NULL DEFAULT 0, firstLearnedAt INTEGER)',
@@ -166,7 +174,7 @@ export class DailyRepository {
 
   async getLogs(): Promise<PlanLog[]> {
     if (!this.store) throw new Error('Storage unavailable');
-    const result = await this.store.querySql('SELECT date,skill,resourceId,completedAt,ratingType,ratingValue FROM study_log ORDER BY completedAt');
+    const result = await this.store.querySql('SELECT date,skill,resourceId,completedAt,ratingType,ratingValue,plannedMinutes FROM study_log ORDER BY completedAt');
     const logs: PlanLog[] = [];
     while (result.goToNextRow()) logs.push({
       date: result.getString(result.getColumnIndex('date')),
@@ -174,7 +182,8 @@ export class DailyRepository {
       resourceId: result.getString(result.getColumnIndex('resourceId')),
       completedAt: result.getLong(result.getColumnIndex('completedAt')),
       ratingType: result.getString(result.getColumnIndex('ratingType')),
-      ratingValue: result.getString(result.getColumnIndex('ratingValue'))
+      ratingValue: result.getString(result.getColumnIndex('ratingValue')),
+      plannedMinutes: result.getLong(result.getColumnIndex('plannedMinutes'))
     });
     result.close();
     return logs;
@@ -182,6 +191,21 @@ export class DailyRepository {
 
   async getLogsOn(date: string): Promise<PlanLog[]> {
     return (await this.getLogs()).filter((item) => item.date === date);
+  }
+
+  async getAssessments(): Promise<AssessmentRecord[]> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT type,finishedAt,levelBefore,levelSuggested,vocabScore FROM assessments ORDER BY finishedAt DESC');
+    const records: AssessmentRecord[] = [];
+    while (result.goToNextRow()) records.push({
+      type: result.getString(result.getColumnIndex('type')),
+      finishedAt: result.getLong(result.getColumnIndex('finishedAt')),
+      levelBefore: result.getString(result.getColumnIndex('levelBefore')),
+      levelSuggested: result.getString(result.getColumnIndex('levelSuggested')),
+      vocabScore: result.getLong(result.getColumnIndex('vocabScore'))
+    });
+    result.close();
+    return records;
   }
 
   async review(word: WordRecord, grade: Grade, old: WordProgress | null, now: number): Promise<WordProgress> {
