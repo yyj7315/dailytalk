@@ -36,3 +36,27 @@ test('today completion retains selected resource, and exhausted band is safe', (
   assert.equal(p.tasks[0].resource.id, 'l2'); assert.equal(p.completedCount, 1);
   assert.equal(p.vocab.fresh[0].word, 'fallback');
 });
+test('replaced built-in keeps its primary slot and exposes the learner link', () => {
+  const replaced = { ...resource('l1', 'listening'), replaced: true, url: 'https://mine.example/listen',
+    provider: '我的替换' };
+  const p = buildTodayPlan(now, 'B2', 25, [], {}, [], [replaced, resource('l2', 'listening')]);
+  assert.equal(p.tasks[0].resource.id, 'l1');
+  assert.equal(p.tasks[0].resource.url, 'https://mine.example/listen');
+  assert.equal(p.tasks[0].resource.replaced, true);
+});
+test('learner resource takes the main slot only after every built-in primary is removed', () => {
+  const mine = { ...resource('my1', 'listening', 'custom'), custom: true, reachability: 'custom' };
+  const withPrimary = buildTodayPlan(now, 'B2', 25, [], {}, [], [resource('l1', 'listening'), mine]);
+  assert.equal(withPrimary.tasks[0].resource.id, 'l1');
+  assert.ok(withPrimary.tasks[0].alternatives.some((item) => item.id === 'my1'));
+  const removed = buildTodayPlan(now, 'B2', 25, [], {}, [], [mine, resource('s1', 'speaking'),
+    resource('r1', 'reading')]);
+  assert.equal(removed.tasks[0].resource.id, 'my1');
+  assert.ok(!removed.tasks[0].alternatives.some((item) => item.id === 'my1'));
+});
+test('blocked backups do not fill an empty primary slot', () => {
+  const blocked = { ...resource('bb', 'listening', 'backup'), reachability: 'blocked' };
+  const p = buildTodayPlan(now, 'B2', 25, [], {}, [], [blocked]);
+  assert.equal(p.tasks[0].resource, null);
+  assert.ok(p.tasks[0].alternatives.some((item) => item.id === 'bb'));
+});

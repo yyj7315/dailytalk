@@ -30,6 +30,13 @@ export interface ResourceRecord {
   role: string;
   reachability: string;
   custom: boolean;
+  replaced?: boolean;
+}
+
+interface ResourceOverride {
+  title: string;
+  url: string;
+  updatedAt: number;
 }
 
 export interface UserSettings {
@@ -72,7 +79,9 @@ const CREATE_SQL: string[] = [
   'CREATE TABLE IF NOT EXISTS assessments (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, startedAt INTEGER NOT NULL, finishedAt INTEGER NOT NULL, levelBefore TEXT, levelSuggested TEXT NOT NULL, vocabScore INTEGER NOT NULL, selfScoresJson TEXT, reportJson TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS bookmarks (resourceId TEXT PRIMARY KEY, createdAt INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS link_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, resourceId TEXT NOT NULL, reportedAt INTEGER NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS user_resources (id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, skill TEXT NOT NULL, createdAt INTEGER NOT NULL)'
+  'CREATE TABLE IF NOT EXISTS user_resources (id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, skill TEXT NOT NULL, createdAt INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS hidden_resources (id TEXT PRIMARY KEY, hiddenAt INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS resource_overrides (id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, updatedAt INTEGER NOT NULL)'
 ];
 
 export class DailyRepository {
@@ -80,6 +89,9 @@ export class DailyRepository {
   private prefs: preferences.Preferences | null = null;
   private words: WordRecord[] = [];
   private builtinResources: ResourceRecord[] = [];
+  private customResources: ResourceRecord[] = [];
+  private hiddenIds: Record<string, boolean> = {};
+  private overrides: Record<string, ResourceOverride> = {};
   private resources: ResourceRecord[] = [];
   private settings: UserSettings = {
     level: '', dailyMinutes: 25, newWordsPerDay: 0, startDate: '',
@@ -108,9 +120,12 @@ export class DailyRepository {
     };
     this.words = JSON.parse(this.readJson(context, 'words.json')) as WordRecord[];
     this.builtinResources = JSON.parse(this.readJson(context, 'resources.json')) as ResourceRecord[];
-    for (const item of this.builtinResources) item.custom = false;
-    this.resources = this.builtinResources.slice();
-    await this.loadCustomResources();
+    for (const item of this.builtinResources) {
+      item.custom = false;
+      item.replaced = false;
+    }
+    await this.loadResourceState();
+    this.composeResources();
     const result = await this.store.querySql('SELECT COUNT(*) AS total FROM words');
     let existing = 0;
     if (result.goToFirstRow()) existing = result.getLong(result.getColumnIndex('total'));
@@ -149,17 +164,64 @@ export class DailyRepository {
     };
   }
 
-  private async loadCustomResources(): Promise<void> {
+  private async loadResourceState(): Promise<void> {
     if (!this.store) throw new Error('Storage unavailable');
-    const result = await this.store.querySql('SELECT id,title,url,skill,createdAt FROM user_resources ORDER BY createdAt, id');
-    while (result.goToNextRow()) {
-      this.resources.push(this.customRecord(
-        result.getString(result.getColumnIndex('id')),
-        result.getString(result.getColumnIndex('title')),
-        result.getString(result.getColumnIndex('url')),
-        result.getString(result.getColumnIndex('skill'))));
+    this.customResources = [];
+    this.hiddenIds = {};
+    this.overrides = {};
+    const customs = await this.store.querySql('SELECT id,title,url,skill,createdAt FROM user_resources ORDER BY createdAt, id');
+    while (customs.goToNextRow()) {
+      this.customResources.push(this.customRecord(
+        customs.getString(customs.getColumnIndex('id')),
+        customs.getString(customs.getColumnIndex('title')),
+        customs.getString(customs.getColumnIndex('url')),
+        customs.getString(customs.getColumnIndex('skill'))));
     }
-    result.close();
+    customs.close();
+    const hidden = await this.store.querySql('SELECT id FROM hidden_resources');
+    while (hidden.goToNextRow()) {
+      this.hiddenIds[hidden.getString(hidden.getColumnIndex('id'))] = true;
+    }
+    hidden.close();
+    const overrides = await this.store.querySql('SELECT id,title,url,updatedAt FROM resource_overrides');
+    while (overrides.goToNextRow()) {
+      const id = overrides.getString(overrides.getColumnIndex('id'));
+      this.overrides[id] = {
+        title: overrides.getString(overrides.getColumnIndex('title')),
+        url: overrides.getString(overrides.getColumnIndex('url')),
+        updatedAt: overrides.getLong(overrides.getColumnIndex('updatedAt'))
+      };
+    }
+    overrides.close();
+  }
+
+  // Built-in resources are always rebuilt from the bundled list, then hidden
+  // entries are skipped and replaced entries get the learner's name and link.
+  private composeResources(): void {
+    const list: ResourceRecord[] = [];
+    for (const base of this.builtinResources) {
+      if (this.hiddenIds[base.id]) continue;
+      const item: ResourceRecord = {
+        id: base.id, title: base.title, provider: base.provider, url: base.url,
+        skill: base.skill, levels: base.levels.slice(), minutes: base.minutes,
+        steps: base.steps.slice(), role: base.role, reachability: base.reachability,
+        custom: false, replaced: false
+      };
+      const override = this.overrides[base.id];
+      if (override) {
+        item.title = override.title;
+        item.url = override.url;
+        item.provider = '我的替换';
+        item.replaced = true;
+      }
+      list.push(item);
+    }
+    for (const item of this.customResources) list.push(item);
+    this.resources = list;
+  }
+
+  getHiddenResourceCount(): number {
+    return Object.keys(this.hiddenIds).length;
   }
 
   // Learner-added links stay on this device and only feed the same-skill
@@ -175,14 +237,71 @@ export class DailyRepository {
     const record: ResourceRecord = this.customRecord(id, title, url, skill);
     await this.store.executeSql('INSERT INTO user_resources (id,title,url,skill,createdAt) VALUES (?,?,?,?,?)',
       [id, title, url, skill, now]);
-    this.resources.push(record);
+    this.customResources.push(record);
+    this.composeResources();
     return record;
+  }
+
+  async updateCustomResource(id: string, title: string, url: string): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const existing = this.customResources.find((item) => item.id === id);
+    if (!existing) throw new Error('Custom resource not found');
+    await this.store.executeSql('UPDATE user_resources SET title=?, url=? WHERE id=?', [title, url, id]);
+    const next: ResourceRecord[] = [];
+    for (const item of this.customResources) {
+      if (item.id === id) next.push(this.customRecord(item.id, title, url, item.skill));
+      else next.push(item);
+    }
+    this.customResources = next;
+    this.composeResources();
   }
 
   async deleteCustomResource(id: string): Promise<void> {
     if (!this.store) throw new Error('Storage unavailable');
     await this.store.executeSql('DELETE FROM user_resources WHERE id=?', [id]);
-    this.resources = this.resources.filter((item) => item.id !== id);
+    this.customResources = this.customResources.filter((item) => item.id !== id);
+    this.composeResources();
+  }
+
+  async replaceBuiltinResource(id: string, title: string, url: string, now: number = Date.now()): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    if (!this.builtinResources.some((item) => item.id === id)) throw new Error('Built-in resource not found');
+    await this.store.executeSql('INSERT OR REPLACE INTO resource_overrides (id,title,url,updatedAt) VALUES (?,?,?,?)',
+      [id, title, url, now]);
+    const next: Record<string, ResourceOverride> = {};
+    for (const key of Object.keys(this.overrides)) next[key] = this.overrides[key];
+    next[id] = { title: title, url: url, updatedAt: now };
+    this.overrides = next;
+    this.composeResources();
+  }
+
+  async restoreBuiltinResource(id: string): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    await this.store.executeSql('DELETE FROM resource_overrides WHERE id=?', [id]);
+    const next: Record<string, ResourceOverride> = {};
+    for (const key of Object.keys(this.overrides)) {
+      if (key !== id) next[key] = this.overrides[key];
+    }
+    this.overrides = next;
+    this.composeResources();
+  }
+
+  async deleteBuiltinResource(id: string, now: number = Date.now()): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    if (!this.builtinResources.some((item) => item.id === id)) throw new Error('Built-in resource not found');
+    await this.store.executeSql('INSERT OR REPLACE INTO hidden_resources (id,hiddenAt) VALUES (?,?)', [id, now]);
+    const next: Record<string, boolean> = {};
+    for (const key of Object.keys(this.hiddenIds)) next[key] = this.hiddenIds[key];
+    next[id] = true;
+    this.hiddenIds = next;
+    this.composeResources();
+  }
+
+  async restoreHiddenResources(): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    await this.store.executeSql('DELETE FROM hidden_resources');
+    this.hiddenIds = {};
+    this.composeResources();
   }
 
   async saveDailyMinutes(minutes: number): Promise<void> {
@@ -356,10 +475,14 @@ export class DailyRepository {
   // bundled resource index stay so the app is immediately usable again.
   async clearAllData(): Promise<void> {
     if (!this.store) throw new Error('Storage unavailable');
-    for (const table of ['word_progress', 'study_log', 'assessments', 'bookmarks', 'link_reports', 'user_resources']) {
+    for (const table of ['word_progress', 'study_log', 'assessments', 'bookmarks', 'link_reports',
+      'user_resources', 'hidden_resources', 'resource_overrides']) {
       await this.store.executeSql('DELETE FROM ' + table);
     }
-    this.resources = this.builtinResources.slice();
+    this.customResources = [];
+    this.hiddenIds = {};
+    this.overrides = {};
+    this.composeResources();
     if (this.prefs) {
       await this.prefs.clear();
       await this.prefs.flush();

@@ -5,7 +5,7 @@ import { selectDailyWords } from './srs.ts';
 export interface PlanResource {
   id: string; title: string; provider: string; url: string; skill: string;
   levels: string[]; minutes: number; steps: string[]; role: string; reachability: string;
-  custom?: boolean;
+  custom?: boolean; replaced?: boolean;
 }
 export interface PlanLog {
   date: string; skill: string; resourceId: string; completedAt: number;
@@ -25,6 +25,32 @@ export function localDate(now: number): string {
   return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
 }
 
+function lastUsedAt(logs: PlanLog[], skill: string, id: string): number {
+  let latest = -1;
+  for (const log of logs) {
+    if (log.skill === skill && log.resourceId === id && log.completedAt > latest) latest = log.completedAt;
+  }
+  return latest;
+}
+
+// Built-in reachable primaries rotate least-recently-used first. Only when a
+// learner deleted every built-in primary for that skill and level do their own
+// links (or a reachable built-in backup) take the main slot, so the task never
+// goes empty after resources are removed.
+export function selectPrimaryResource<T extends PlanResource>(resources: T[], logs: PlanLog[],
+  skill: string, level: string): T | null {
+  let pool: T[] = resources.filter((item) => item.skill === skill && item.role === 'primary' &&
+    item.reachability === 'reachable' && item.levels.includes(level));
+  if (!pool.length) {
+    pool = resources.filter((item) => item.skill === skill && item.levels.includes(level) &&
+      (item.role === 'custom' || (item.role === 'backup' && item.reachability === 'reachable')));
+  }
+  if (!pool.length) return null;
+  // A pool of 2-4 necessarily repeats before 14 days, but never before exhaustion.
+  pool.sort((a, b) => lastUsedAt(logs, skill, a.id) - lastUsedAt(logs, skill, b.id) || a.id.localeCompare(b.id));
+  return pool[0];
+}
+
 export function buildTodayPlan<T extends DailyWord>(today: number, level: Level,
   dailyMinutes: number, words: T[], progressMap: Record<string, WordProgress>,
   logs: PlanLog[], resources: PlanResource[], newWordsPerDay?: number): TodayPlan<T> {
@@ -36,19 +62,11 @@ export function buildTodayPlan<T extends DailyWord>(today: number, level: Level,
   const vocabMinutes = Math.max(3, Math.round(dailyMinutes * 0.3));
   const tasks: PlanTask[] = [];
   for (const skill of ['listening', 'speaking', 'reading']) {
-    const pool = resources.filter((item) => item.skill === skill && item.role === 'primary' &&
-      item.reachability === 'reachable' && item.levels.includes(level));
-    // Least recently used: never used first, then oldest completedAt. A pool
-    // of 2-4 necessarily repeats before 14 days, but never before exhaustion.
-    const lastUsed = (id: string): number => {
-      const matching = logs.filter((log) => log.skill === skill && log.resourceId === id);
-      return matching.length ? Math.max(...matching.map((log) => log.completedAt)) : -1;
-    };
-    pool.sort((a, b) => lastUsed(a.id) - lastUsed(b.id) || a.id.localeCompare(b.id));
+    const selected = selectPrimaryResource(resources, logs, skill, level);
     const completedLog = todayLogs.find((log) => log.skill === skill);
-    const primary = completedLog ? resources.find((item) => item.id === completedLog.resourceId) || pool[0] : pool[0];
-    // Learner-added custom links are offered as alternatives only; they never
-    // join the primary rotation, so built-in reachable resources stay primary.
+    const primary = completedLog ? resources.find((item) => item.id === completedLog.resourceId) || selected : selected;
+    // Learner-added links are normally offered as alternatives only; they never
+    // join the primary rotation while built-in primaries remain available.
     const alternatives = resources.filter((item) => item.skill === skill && item.levels.includes(level) &&
       item.id !== primary?.id && (item.role === 'primary' || item.role === 'backup' || item.role === 'custom'));
     const fallbackMinutes = Math.max(2, Math.round((dailyMinutes - vocabMinutes) / 3));

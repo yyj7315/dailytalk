@@ -4,7 +4,7 @@ import { AssessmentRecord, DailyRepository, PlacementReport, ResourceRecord, Wor
 import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary,
   levelFromVocabulary, makeQuiz, finalLevel, dailyNewWords } from '../service/placement';
 import { WordProgress, Grade } from '../service/srs';
-import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate } from '../service/plan';
+import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate, selectPrimaryResource } from '../service/plan';
 import { StudyStats, HeatCell, buildStudyStats, buildMonthHeatmap, chunkWeeks } from '../service/stats';
 import { MonthlyQuestion, MonthlySelf, buildMonthlyQuestions, cycleDueFromStart,
   effectiveNewWords, isMonthlyDue, periodProgress, selectMonthlyTargets } from '../service/monthly';
@@ -74,6 +74,10 @@ struct Index {
   @State addTitle: string = '';
   @State addUrl: string = '';
   @State addMessage: string = '';
+  @State resourceMessage: string = '';
+  @State hiddenCount: number = 0;
+  @State formKind: string = 'add';
+  @State formTargetId: string = '';
   @State pendingDeleteId: string = '';
   @State shareTitle: string = '';
   @State shareUrl: string = '';
@@ -154,6 +158,7 @@ struct Index {
       this.dailyMinutes = settings.dailyMinutes;
       this.currentLevel = settings.level;
       this.resources = this.repo.getResources();
+      this.hiddenCount = this.repo.getHiddenResourceCount();
       const today = new Date();
       this.viewYear = today.getFullYear();
       this.viewMonth = today.getMonth() + 1;
@@ -447,16 +452,7 @@ struct Index {
 
   private monthlyResource(skill: string): ResourceRecord | null {
     const level = this.repo.getSettings().level;
-    const pool = this.resources.filter((item) => item.skill === skill && item.role === 'primary' &&
-      item.reachability === 'reachable' && item.levels.includes(level));
-    if (!pool.length) return null;
-    const logs = this.allLogs;
-    const lastUsed = (id: string): number => {
-      const matching = logs.filter((log) => log.skill === skill && log.resourceId === id);
-      return matching.length ? Math.max(...matching.map((log) => log.completedAt)) : -1;
-    };
-    pool.sort((a, b) => lastUsed(a.id) - lastUsed(b.id) || a.id.localeCompare(b.id));
-    return pool[0];
+    return selectPrimaryResource(this.resources, this.allLogs, skill, level);
   }
 
   private monthlySpeechTitle(): string {
@@ -568,7 +564,9 @@ struct Index {
       await this.audio.deleteRecording();
       await this.repo.clearAllData();
       this.reloadResources();
-      this.addOpen = false; this.addTitle = ''; this.addUrl = ''; this.addMessage = ''; this.pendingDeleteId = '';
+      this.addOpen = false; this.addTitle = ''; this.addUrl = ''; this.addMessage = '';
+      this.resourceMessage = ''; this.hiddenCount = 0; this.formKind = 'add'; this.formTargetId = '';
+      this.pendingDeleteId = '';
       this.currentLevel = '';
       this.dailyMinutes = 25;
       this.todayTasks = [];
@@ -648,7 +646,8 @@ struct Index {
     this.task = task; this.chosenResourceId = task.resource ? task.resource.id : '';
     this.rating = ''; this.unknownCount = 0; this.fluency = 3; this.intelligibility = 3;
     this.audioMessage = ''; this.linkMessage = '';
-    this.addOpen = false; this.addTitle = ''; this.addUrl = ''; this.addMessage = ''; this.pendingDeleteId = '';
+    this.closeResourceForm();
+    this.resourceMessage = ''; this.pendingDeleteId = '';
     this.phase = 'taskDetail';
     if (task.skill === 'speaking') this.audio.initTts(() => {
       this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
@@ -742,43 +741,157 @@ struct Index {
   }
   private reloadResources(): void {
     this.resources = this.repo.getResources().slice();
+    this.hiddenCount = this.repo.getHiddenResourceCount();
   }
   private syncCurrentTask(): void {
     const updated = this.todayTasks.find((item) => item.skill === this.task.skill);
     if (updated) this.task = updated;
   }
-  private async saveCustomResource(): Promise<void> {
+  private chosenIsListed(): boolean {
+    return this.task.alternatives.some((item: PlanResource) => item.id === this.chosenResourceId);
+  }
+  private alternativeLabel(item: PlanResource): string {
+    if (item.custom === true) return item.title + ' · 我的添加';
+    if (item.replaced === true) return item.title + ' · 我的替换';
+    return item.title + ' · ' + this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability);
+  }
+  private libraryLabel(item: ResourceRecord): string {
+    if (item.custom) return '我的添加 · 仅本机 · ' + this.skillLabel(item.skill);
+    if (item.replaced === true) return '我的替换 · 仅本机 · ' + this.skillLabel(item.skill);
+    return item.provider + ' · ' + item.levels.join('/') + ' · ' +
+      this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability);
+  }
+  private formTitle(): string {
+    if (this.formKind === 'builtin') return '替换为我的链接';
+    if (this.formKind === 'custom') return '替换我的资源';
+    return '添加我的资源';
+  }
+  private formHint(): string {
+    if (this.formKind === 'builtin') {
+      return '保存后会替换这条内置资源的名称和链接，技能、级别与学习步骤保持不变；仅保存在本机，可随时恢复默认。';
+    }
+    if (this.formKind === 'custom') return '保存后会更新这条我的资源的名称和链接；仅保存在本机。';
+    return '保存后会出现在同技能任务的同级备选里，仅保存在本机，不上传、不验证网页内容。';
+  }
+  private formTargetReplaced(): boolean {
+    if (this.formKind !== 'builtin') return false;
+    const item = this.resources.find((entry) => entry.id === this.formTargetId);
+    return item !== undefined && item.replaced === true;
+  }
+  private closeResourceForm(): void {
+    this.addOpen = false; this.addTitle = ''; this.addUrl = ''; this.addMessage = '';
+    this.formKind = 'add'; this.formTargetId = '';
+  }
+  private openAddForm(): void {
+    this.closeResourceForm();
+    this.pendingDeleteId = '';
+    this.addOpen = true;
+  }
+  private startReplace(item: PlanResource, inline: boolean): void {
+    const full = this.resources.find((entry) => entry.id === item.id);
+    this.formKind = item.custom === true ? 'custom' : 'builtin';
+    this.formTargetId = item.id;
+    this.addTitle = item.title;
+    this.addUrl = full ? full.url : item.url;
+    this.addMessage = ''; this.resourceMessage = ''; this.pendingDeleteId = '';
+    if (inline) this.addOpen = true;
+    else this.phase = 'resourceEdit';
+  }
+  private replaceChosen(): void {
+    const item = this.chosenResource();
+    if (item) this.startReplace(item, true);
+  }
+  private async saveResourceForm(fromLibrary: boolean): Promise<void> {
     const checked = validateCustomResource(this.addTitle, this.addUrl);
     if (!checked.ok) { this.addMessage = checked.message; return; }
     try {
-      await this.repo.addCustomResource(checked.title, checked.url, this.task.skill);
+      if (this.formKind === 'builtin') {
+        await this.repo.replaceBuiltinResource(this.formTargetId, checked.title, checked.url);
+      } else if (this.formKind === 'custom') {
+        await this.repo.updateCustomResource(this.formTargetId, checked.title, checked.url);
+      } else {
+        await this.repo.addCustomResource(checked.title, checked.url, this.task.skill);
+      }
       this.reloadResources();
-      await this.refreshToday();
+      if (this.repo.getSettings().level) await this.refreshToday();
       this.syncCurrentTask();
-      this.addOpen = false; this.addTitle = ''; this.addUrl = '';
-      this.addMessage = '已添加到同级备选，点击上方条目即可切换';
-      this.pendingDeleteId = '';
+      if (this.chosenResource()) {
+        // Keep the current selection; if it vanished, syncCurrentTask already reset it.
+      } else {
+        this.chosenResourceId = this.task.resource ? this.task.resource.id : '';
+      }
+      if (fromLibrary) {
+        this.resourceMessage = this.formKind === 'builtin' ? '已替换内置资源，仅本机保存' :
+          this.formKind === 'custom' ? '已更新我的资源' : '已保存我的资源';
+        this.closeResourceForm();
+        this.phase = 'home';
+        this.selectedTab = 1;
+        return;
+      }
+      const becamePrimary = this.task.resource !== null && this.task.resource.id === this.chosenResourceId &&
+        this.task.resource.custom === true;
+      this.resourceMessage = this.formKind === 'builtin' ? '已替换，点击上方按钮打开新链接' :
+        this.formKind === 'custom' ? '已更新我的资源' :
+          (becamePrimary ? '已添加为当前主资源，点击上方按钮打开' : '已添加到同级备选，点击上方条目即可切换');
+      this.closeResourceForm();
+      this.linkMessage = '';
     } catch (error) {
       this.addMessage = '保存失败：' + String(error);
     }
   }
-  private async removeCustomResource(id: string): Promise<void> {
-    if (this.pendingDeleteId !== id) { this.pendingDeleteId = id; return; }
+  private async restoreFormDefault(fromLibrary: boolean): Promise<void> {
     try {
-      await this.repo.deleteCustomResource(id);
+      await this.repo.restoreBuiltinResource(this.formTargetId);
       this.reloadResources();
-      if (this.chosenResourceId === id) {
-        this.chosenResourceId = this.task.resource ? this.task.resource.id : '';
-        this.linkMessage = '已删除自定义资源，已切回今日主资源';
-      } else {
-        this.linkMessage = '已删除自定义资源';
-      }
-      await this.refreshToday();
+      if (this.repo.getSettings().level) await this.refreshToday();
       this.syncCurrentTask();
+      this.resourceMessage = '已恢复默认内置资源';
+      this.closeResourceForm();
       this.pendingDeleteId = '';
-      this.addMessage = '';
+      if (fromLibrary) {
+        this.phase = 'home';
+        this.selectedTab = 1;
+      }
+    } catch (error) {
+      this.addMessage = '恢复失败：' + String(error);
+    }
+  }
+  private async deleteResource(id: string): Promise<void> {
+    if (this.pendingDeleteId !== id) {
+      this.pendingDeleteId = id;
+      return;
+    }
+    const target = this.resources.find((item) => item.id === id);
+    if (!target) { this.pendingDeleteId = ''; return; }
+    try {
+      if (target.custom) await this.repo.deleteCustomResource(id);
+      else await this.repo.deleteBuiltinResource(id);
+      this.reloadResources();
+      if (this.repo.getSettings().level) await this.refreshToday();
+      this.syncCurrentTask();
+      if (this.chosenResourceId === id || !this.chosenResource()) {
+        this.chosenResourceId = this.task.resource ? this.task.resource.id : '';
+      }
+      this.resourceMessage = target.custom ? '已删除我的资源' :
+        '已删除内置资源，可在资源库底部恢复';
+      this.linkMessage = '';
+      if (this.formTargetId === id && this.formKind !== 'add') this.closeResourceForm();
+      this.pendingDeleteId = '';
     } catch (error) {
       this.addMessage = '删除失败：' + String(error);
+      this.pendingDeleteId = '';
+    }
+  }
+  private async restoreHiddenResources(): Promise<void> {
+    try {
+      await this.repo.restoreHiddenResources();
+      this.reloadResources();
+      if (this.repo.getSettings().level) await this.refreshToday();
+      this.syncCurrentTask();
+      this.pendingDeleteId = '';
+      this.resourceMessage = '已恢复全部内置资源';
+    } catch (error) {
+      this.resourceMessage = '恢复失败：' + String(error);
     }
   }
   private onSharedText(text: string): void {
@@ -949,66 +1062,74 @@ struct Index {
             .fontSize(16).margin({ top: 12 })
           Button('打开学习内容 ↗').width('100%').height(55).backgroundColor('#176381')
             .onClick(() => { this.openLearningLink(this.chosenResource()!.url); })
+          if (!this.chosenIsListed()) {
+            Row({ space: 8 }) {
+              Button('替换').layoutWeight(1).height(46).fontSize(14)
+                .fontColor('#176381').backgroundColor('#E8F4F7')
+                .onClick(() => { this.replaceChosen(); })
+              Button(this.pendingDeleteId === this.chosenResourceId ? '确认删除' : '删除').layoutWeight(1)
+                .height(46).fontSize(14).fontColor('#B3261E').backgroundColor('#FBEAE5')
+                .onClick(() => { this.deleteResource(this.chosenResourceId); })
+            }.width('100%')
+          }
         }
         if (this.linkMessage) Text(this.linkMessage).fontSize(14).fontColor('#176381')
         Text('同级备选').fontSize(18).fontWeight(FontWeight.Bold).margin({ top: 10 })
+        Text('点条目切换使用；每条都可替换为我的链接或删除（仅影响本机）').fontSize(13).fontColor('#617483')
         if (this.task.alternatives.length === 0) {
-          Text('暂无内置备选，可点下方按钮添加自己的资源链接').fontSize(14).fontColor('#617483')
+          Text('暂无备选，可点下方按钮添加自己的资源链接').fontSize(14).fontColor('#617483')
         }
         ForEach(this.task.alternatives, (item: PlanResource) => {
-          if (item.custom) {
-            Row({ space: 8 }) {
-              Button(item.title + ' · 我的添加').layoutWeight(1).height(52).fontSize(13)
-                .padding({ left: 10, right: 10 })
-                .labelStyle({ maxLines: 2, overflow: TextOverflow.Ellipsis })
-                .backgroundColor(this.chosenResourceId === item.id ? '#176381' : '#E8F4F7')
-                .fontColor(this.chosenResourceId === item.id ? '#FFFFFF' : '#18364A')
-                .onClick(() => {
-                  this.chosenResourceId = item.id; this.pendingDeleteId = '';
-                  this.linkMessage = '已切换资源，可点击上方主按钮';
-                })
-              Button(this.pendingDeleteId === item.id ? '确认删除' : '删除').height(52).fontSize(13)
-                .padding({ left: 10, right: 10 })
-                .backgroundColor('#FBEAE5').fontColor('#B3261E')
-                .onClick(() => { this.removeCustomResource(item.id); })
-            }.width('100%')
-          } else {
-            Button(item.title + ' · ' + this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability))
-              .width('100%').height(58).fontSize(13).padding({ left: 10, right: 10 })
+          Row({ space: 6 }) {
+            Button(this.alternativeLabel(item)).layoutWeight(1).height(52).fontSize(13)
+              .padding({ left: 10, right: 10 })
+              .labelStyle({ maxLines: 2, overflow: TextOverflow.Ellipsis })
               .backgroundColor(this.chosenResourceId === item.id ? '#176381' : '#E8F4F7')
               .fontColor(this.chosenResourceId === item.id ? '#FFFFFF' : '#18364A')
-              .labelStyle({ maxLines: 2, overflow: TextOverflow.Ellipsis }).onClick(() => {
+              .onClick(() => {
                 this.chosenResourceId = item.id; this.pendingDeleteId = '';
                 this.linkMessage = '已切换资源，可点击上方主按钮';
               })
-          }
-        }, (item: PlanResource) => item.id + '-' + this.chosenResourceId + '-' + this.pendingDeleteId)
-        Button(this.addOpen ? '收起添加' : '＋ 添加我的资源').width('100%').height(48).fontSize(15)
+            Button('替换').height(52).fontSize(12).padding({ left: 9, right: 9 })
+              .fontColor('#176381').backgroundColor('#E8F4F7')
+              .onClick(() => { this.startReplace(item, true); })
+            Button(this.pendingDeleteId === item.id ? '确认删' : '删除').height(52).fontSize(12)
+              .padding({ left: 9, right: 9 }).fontColor('#B3261E').backgroundColor('#FBEAE5')
+              .onClick(() => { this.deleteResource(item.id); })
+          }.width('100%')
+        }, (item: PlanResource) => item.id + '-' + this.chosenResourceId + '-' + this.pendingDeleteId +
+          '-' + item.title + '-' + (item.replaced === true ? 'r' : 'b'))
+        if (this.resourceMessage) Text(this.resourceMessage).fontSize(14).fontColor('#176381')
+        Button(this.addOpen ? '收起表单' : '＋ 添加我的资源').width('100%').height(48).fontSize(15)
           .backgroundColor('#E8F4F7').fontColor('#176381')
           .onClick(() => {
-            this.addOpen = !this.addOpen; this.addMessage = ''; this.pendingDeleteId = '';
+            if (this.addOpen) this.closeResourceForm();
+            else this.openAddForm();
           })
         if (this.addOpen) {
           Column({ space: 8 }) {
-            Text('添加我的资源').fontSize(17).fontWeight(FontWeight.Bold).fontColor('#18364A')
+            Text(this.formTitle()).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#18364A')
             TextInput({ placeholder: '资源名称，如 BBC 6 Minute English', text: this.addTitle })
               .onChange((value: string) => { this.addTitle = value; this.addMessage = ''; })
             TextInput({ placeholder: '链接，如 https://example.com', text: this.addUrl })
               .onChange((value: string) => { this.addUrl = value; this.addMessage = ''; })
-            Text('保存后会出现在「' + this.task.title + '」的同级备选里，仅保存在本机，不上传、不验证网页内容。')
+            Text(this.formHint())
               .fontSize(13).lineHeight(20).fontColor('#617483')
             Row({ space: 10 }) {
               Button('保存').layoutWeight(1).height(48).backgroundColor('#176381')
-                .onClick(() => { this.saveCustomResource(); })
+                .onClick(() => { this.saveResourceForm(false); })
               Button('取消').layoutWeight(1).height(48).backgroundColor('#E8F4F7').fontColor('#18364A')
-                .onClick(() => {
-                  this.addOpen = false; this.addTitle = ''; this.addUrl = ''; this.addMessage = '';
-                })
+                .onClick(() => { this.closeResourceForm(); })
             }.width('100%')
+            if (this.formTargetReplaced()) {
+              Button('恢复默认内置').width('100%').height(46).fontSize(14)
+                .fontColor('#176381').backgroundColor('#E8F4F7')
+                .onClick(() => { this.restoreFormDefault(false); })
+            }
           }.width('100%').padding(12).alignItems(HorizontalAlign.Start)
             .backgroundColor('#F2F7F8').borderRadius(12)
         }
-        if (this.addMessage) Text(this.addMessage).fontSize(14).fontColor('#176381')
+        if (this.addMessage) Text(this.addMessage).fontSize(14).fontColor('#A45B3D')
         if (this.task.skill === 'speaking') {
           Text('录音仅保存在本机').fontSize(14).fontColor('#617483').margin({ top: 15 })
           Button(this.isRecording ? '停止录音' : '开始录音 / 重录').width('100%')
@@ -1180,26 +1301,67 @@ struct Index {
           .onClick(() => { this.levelFilter = level; })
       })
     }
+    if (this.resourceMessage) Text(this.resourceMessage).fontSize(14).fontColor('#176381')
     if (this.linkMessage) Text(this.linkMessage).fontSize(14).fontColor('#176381')
     ForEach(this.filteredResources(), (item: ResourceRecord) => {
       Column({ space: 7 }) {
         Text(item.title).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#18364A')
-        if (item.custom) {
-          Text('我的添加 · 仅本机 · ' + this.skillLabel(item.skill)).fontSize(13).fontColor('#617483')
-        } else {
-          Text(item.provider + ' · ' + item.levels.join('/') + ' · ' +
-            this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability))
-            .fontSize(13).fontColor('#617483')
-        }
+        Text(this.libraryLabel(item)).fontSize(13).fontColor('#617483')
         Row({ space: 8 }) {
           Button('打开 ↗').layoutWeight(1).onClick(() => { this.openLearningLink(item.url); })
           Button(this.bookmarks.includes(item.id) ? '★ 已收藏' : '☆ 收藏').layoutWeight(1)
             .onClick(() => { this.toggleBookmark(item.id); })
           Button('打不开？').layoutWeight(1).onClick(() => { this.markBroken(item.id); })
         }
+        Row({ space: 8 }) {
+          Button('替换').layoutWeight(1).height(42).fontSize(14)
+            .fontColor('#176381').backgroundColor('#E8F4F7')
+            .onClick(() => { this.startReplace(item, false); })
+          Button(this.pendingDeleteId === item.id ? '确认删除' : '删除').layoutWeight(1).height(42).fontSize(14)
+            .fontColor('#B3261E').backgroundColor('#FBEAE5')
+            .onClick(() => { this.deleteResource(item.id); })
+        }
       }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
         .backgroundColor('#F2F7F8').borderRadius(12)
-    }, (item: ResourceRecord) => item.id)
+    }, (item: ResourceRecord) => item.id + '-' + item.title + '-' + (item.replaced === true ? 'r' : 'b') + '-' +
+      (this.bookmarks.includes(item.id) ? 's' : 'n') + '-' + this.pendingDeleteId)
+    if (this.hiddenCount > 0) {
+      Column({ space: 8 }) {
+        Text('已删除 ' + this.hiddenCount + ' 条内置资源').fontSize(14).fontColor('#617483')
+        Button('全部恢复').width('100%').height(46).fontColor('#176381').backgroundColor('#E8F4F7')
+          .onClick(() => { this.restoreHiddenResources(); })
+      }.width('100%').margin({ top: 8 })
+    }
+  }
+
+  @Builder
+  private resourceEditView() {
+    Scroll() {
+      Column({ space: 14 }) {
+        this.heading('替换学习资源', this.formKind === 'builtin' ?
+          '用你的名称和链接替换内置资源，仅保存在本机' : '更新我的资源名称和链接')
+        Text('资源名称').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#18364A')
+        TextInput({ placeholder: '资源名称', text: this.addTitle })
+          .onChange((value: string) => { this.addTitle = value; this.addMessage = ''; })
+        Text('链接').fontSize(16).fontWeight(FontWeight.Bold).fontColor('#18364A')
+        TextInput({ placeholder: '链接，如 https://example.com', text: this.addUrl })
+          .onChange((value: string) => { this.addUrl = value; this.addMessage = ''; })
+        Text(this.formHint()).fontSize(13).lineHeight(20).fontColor('#617483')
+        if (this.addMessage) Text(this.addMessage).fontSize(14).fontColor('#A45B3D')
+        Button('保存替换').width('100%').height(54).backgroundColor('#176381')
+          .onClick(() => { this.saveResourceForm(true); })
+        if (this.formTargetReplaced()) {
+          Button('恢复默认内置链接').width('100%').height(48).fontColor('#176381').backgroundColor('#E8F4F7')
+            .onClick(() => { this.restoreFormDefault(true); })
+        }
+        Button('取消').width('100%').height(48).fontColor('#18364A').backgroundColor('#E8F4F7')
+          .onClick(() => {
+            this.closeResourceForm();
+            this.phase = 'home';
+            this.selectedTab = 1;
+          })
+      }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%')
   }
 
   @Builder
@@ -1437,7 +1599,7 @@ struct Index {
         this.policySection('1. 我们收集什么',
           '不收集、不上传任何个人信息。应用无账号体系、无广告、无统计或分析 SDK，也不会把学习数据发送到任何服务器。')
         this.policySection('2. 保存在本机的数据',
-          '学习记录、词卡进度、测评与月度报告、收藏、设置，以及你自行添加或从系统分享接收的备选资源（名称、链接与对应技能）保存在本机应用数据库与偏好设置中；口语录音保存在应用本机目录。从系统分享面板选择本应用时，分享文字仅在本机用于识别名称与链接，不会上传，是否保存由你确认。')
+          '学习记录、词卡进度、测评与月度报告、收藏、设置，以及你自行添加或从系统分享接收的备选资源（名称、链接与对应技能）保存在本机应用数据库与偏好设置中；对内置资源的替换（名称与链接）及删除记录同样只保存在本机。口语录音保存在应用本机目录。从系统分享面板选择本应用时，分享文字仅在本机用于识别名称与链接，不会上传，是否保存由你确认。')
         this.policySection('3. 权限说明',
           '麦克风权限（ohos.permission.MICROPHONE）用于口语录音，且只在你主动点击“开始录音”时申请；拒绝后仍可使用除录音以外的全部功能，录音可随时删除。另声明网络状态查询权限（ohos.permission.GET_NETWORK_INFO，系统自动授予、无弹窗），仅用于判断是否联网并在无网络时提示，应用不发起任何网络请求、不上传数据。不申请位置、通讯录、存储、相机等权限。')
         this.policySection('4. 第三方学习资源',
@@ -1688,6 +1850,8 @@ struct Index {
         this.monthlyReportView()
       } else if (this.phase === 'shareAdd') {
         this.shareAddView()
+      } else if (this.phase === 'resourceEdit') {
+        this.resourceEditView()
       } else if (this.phase === 'privacy') {
         this.privacyView()
       } else if (this.phase === 'about') {
