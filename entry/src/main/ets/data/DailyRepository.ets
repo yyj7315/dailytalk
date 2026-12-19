@@ -4,6 +4,8 @@ import { util } from '@kit.ArkTS';
 import { Level, PlacementWord, dailyNewWords } from '../service/placement';
 import { WordProgress, Grade, reviewWord } from '../service/srs';
 import { PlanLog, localDate } from '../service/plan';
+import { nextMonthlyDue, CONSOLIDATE_MS } from '../service/monthly';
+import type { MonthlyReport } from '../service/report';
 
 export interface WordRecord extends PlacementWord {
   phonetic: string;
@@ -35,6 +37,7 @@ export interface UserSettings {
   startDate: string;
   nextMonthlyTestAt: number;
   recordConsentShown: boolean;
+  reviewBoostUntil: number;
 }
 
 export interface PlacementReport {
@@ -55,6 +58,9 @@ export interface AssessmentRecord {
   levelSuggested: string;
   externalLevel: string;
   vocabScore: number;
+  totalScore: number;
+  suggestion: string;
+  levelAfter: string;
 }
 
 const CREATE_SQL: string[] = [
@@ -73,7 +79,7 @@ export class DailyRepository {
   private resources: ResourceRecord[] = [];
   private settings: UserSettings = {
     level: '', dailyMinutes: 25, newWordsPerDay: 0, startDate: '',
-    nextMonthlyTestAt: 0, recordConsentShown: false
+    nextMonthlyTestAt: 0, recordConsentShown: false, reviewBoostUntil: 0
   };
 
   private readJson(context: common.UIAbilityContext, name: string): string {
@@ -93,7 +99,8 @@ export class DailyRepository {
       newWordsPerDay: await this.prefs.get('newWordsPerDay', 0) as number,
       startDate: await this.prefs.get('startDate', '') as string,
       nextMonthlyTestAt: await this.prefs.get('nextMonthlyTestAt', 0) as number,
-      recordConsentShown: await this.prefs.get('recordConsentShown', false) as boolean
+      recordConsentShown: await this.prefs.get('recordConsentShown', false) as boolean,
+      reviewBoostUntil: await this.prefs.get('reviewBoostUntil', 0) as number
     };
     this.words = JSON.parse(this.readJson(context, 'words.json')) as WordRecord[];
     this.resources = JSON.parse(this.readJson(context, 'resources.json')) as ResourceRecord[];
@@ -142,12 +149,15 @@ export class DailyRepository {
         report.vocabScore, '', JSON.stringify(report)]);
     this.settings.level = selectedLevel;
     this.settings.newWordsPerDay = dailyNewWords(selectedLevel);
-    if (!this.settings.startDate) this.settings.startDate = new Date(now).toISOString().slice(0, 10);
-    this.settings.nextMonthlyTestAt = now + 30 * 86400000;
+    if (!this.settings.startDate) this.settings.startDate = localDate(now);
+    this.settings.nextMonthlyTestAt = nextMonthlyDue(now);
+    // A fresh placement ends any earlier consolidation month.
+    this.settings.reviewBoostUntil = 0;
     await this.prefs.put('level', selectedLevel);
     await this.prefs.put('newWordsPerDay', this.settings.newWordsPerDay);
     await this.prefs.put('startDate', this.settings.startDate);
     await this.prefs.put('nextMonthlyTestAt', this.settings.nextMonthlyTestAt);
+    await this.prefs.put('reviewBoostUntil', 0);
     await this.prefs.flush();
   }
 
@@ -199,24 +209,112 @@ export class DailyRepository {
     const result = await this.store.querySql('SELECT type,finishedAt,levelBefore,levelSuggested,vocabScore,reportJson FROM assessments ORDER BY finishedAt DESC');
     const records: AssessmentRecord[] = [];
     while (result.goToNextRow()) {
+      const kind = result.getString(result.getColumnIndex('type'));
+      const raw = result.getString(result.getColumnIndex('reportJson'));
       let externalLevel = '';
+      let totalScore = 0;
+      let suggestion = '';
+      let levelAfter = '';
       try {
-        const report = JSON.parse(result.getString(result.getColumnIndex('reportJson'))) as PlacementReport;
-        externalLevel = report.externalLevel ? report.externalLevel : '';
+        if (kind === 'monthly') {
+          const report = JSON.parse(raw) as MonthlyReport;
+          totalScore = report.totalScore;
+          suggestion = report.suggestion;
+          levelAfter = report.levelAfter;
+        } else {
+          const report = JSON.parse(raw) as PlacementReport;
+          externalLevel = report.externalLevel ? report.externalLevel : '';
+        }
       } catch (error) {
         console.error('Parse assessment report failed: ' + String(error));
       }
       records.push({
-        type: result.getString(result.getColumnIndex('type')),
+        type: kind,
         finishedAt: result.getLong(result.getColumnIndex('finishedAt')),
         levelBefore: result.getString(result.getColumnIndex('levelBefore')),
         levelSuggested: result.getString(result.getColumnIndex('levelSuggested')),
         externalLevel: externalLevel,
-        vocabScore: result.getLong(result.getColumnIndex('vocabScore'))
+        vocabScore: result.getLong(result.getColumnIndex('vocabScore')),
+        totalScore: totalScore,
+        suggestion: suggestion,
+        levelAfter: levelAfter
       });
     }
     result.close();
     return records;
+  }
+
+  async getMonthlyReports(): Promise<MonthlyReport[]> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT reportJson FROM assessments WHERE type=? ORDER BY finishedAt DESC', ['monthly']);
+    const reports: MonthlyReport[] = [];
+    while (result.goToNextRow()) {
+      try {
+        reports.push(JSON.parse(result.getString(result.getColumnIndex('reportJson'))) as MonthlyReport);
+      } catch (error) {
+        console.error('Parse monthly report failed: ' + String(error));
+      }
+    }
+    result.close();
+    return reports;
+  }
+
+  // Saves the monthly report, schedules the next check 30 days later and,
+  // for a consolidation result, activates the 30-day new-word reduction.
+  async saveMonthlyReport(report: MonthlyReport): Promise<void> {
+    if (!this.prefs || !this.store) throw new Error('Storage unavailable');
+    const self = JSON.stringify({ listening: report.listeningRating, reading: report.readingRating,
+      fluency: report.fluency, vocabulary: report.vocabStars, intelligibility: report.intelligibility });
+    await this.store.executeSql(
+      'INSERT INTO assessments (type,startedAt,finishedAt,levelBefore,levelSuggested,vocabScore,selfScoresJson,reportJson) VALUES (?,?,?,?,?,?,?,?)',
+      ['monthly', report.startedAt, report.finishedAt, report.levelBefore, report.suggestedLevel,
+        report.vocabScore, self, JSON.stringify(report)]);
+    this.settings.nextMonthlyTestAt = nextMonthlyDue(report.finishedAt);
+    await this.prefs.put('nextMonthlyTestAt', this.settings.nextMonthlyTestAt);
+    if (report.suggestion === 'consolidate') {
+      this.settings.reviewBoostUntil = report.finishedAt + CONSOLIDATE_MS;
+      await this.prefs.put('reviewBoostUntil', this.settings.reviewBoostUntil);
+    }
+    await this.prefs.flush();
+  }
+
+  async applyMonthlyUpgrade(finishedAt: number, level: Level): Promise<void> {
+    if (!this.prefs || !this.store) throw new Error('Storage unavailable');
+    this.settings.level = level;
+    this.settings.newWordsPerDay = dailyNewWords(level);
+    await this.prefs.put('level', level);
+    await this.prefs.put('newWordsPerDay', this.settings.newWordsPerDay);
+    await this.prefs.flush();
+    const result = await this.store.querySql('SELECT reportJson FROM assessments WHERE type=? AND finishedAt=?', ['monthly', finishedAt]);
+    let raw = '';
+    if (result.goToFirstRow()) raw = result.getString(result.getColumnIndex('reportJson'));
+    result.close();
+    if (!raw) return;
+    try {
+      const report = JSON.parse(raw) as MonthlyReport;
+      report.levelAfter = level;
+      await this.store.executeSql('UPDATE assessments SET reportJson=? WHERE type=? AND finishedAt=?',
+        [JSON.stringify(report), 'monthly', finishedAt]);
+    } catch (error) {
+      console.error('Update monthly report upgrade failed: ' + String(error));
+    }
+  }
+
+  // Clears every learner record and resets settings; the seeded word list and
+  // bundled resource index stay so the app is immediately usable again.
+  async clearAllData(): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    for (const table of ['word_progress', 'study_log', 'assessments', 'bookmarks', 'link_reports']) {
+      await this.store.executeSql('DELETE FROM ' + table);
+    }
+    if (this.prefs) {
+      await this.prefs.clear();
+      await this.prefs.flush();
+    }
+    this.settings = {
+      level: '', dailyMinutes: 25, newWordsPerDay: 0, startDate: '',
+      nextMonthlyTestAt: 0, recordConsentShown: false, reviewBoostUntil: 0
+    };
   }
 
   async review(word: WordRecord, grade: Grade, old: WordProgress | null, now: number): Promise<WordProgress> {

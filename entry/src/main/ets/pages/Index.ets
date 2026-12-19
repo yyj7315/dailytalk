@@ -5,6 +5,10 @@ import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary
 import { WordProgress, Grade } from '../service/srs';
 import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate } from '../service/plan';
 import { StudyStats, HeatCell, buildStudyStats, buildMonthHeatmap, chunkWeeks } from '../service/stats';
+import { MonthlyQuestion, MonthlySelf, buildMonthlyQuestions, cycleDueFromStart,
+  effectiveNewWords, isMonthlyDue, periodProgress, selectMonthlyTargets } from '../service/monthly';
+import { MonthlyReport, MonthlyReportInput, REPORT_DISCLAIMER, buildMonthlyReport,
+  suggestionLabel } from '../service/report';
 import { AudioService, TtsInitState } from '../service/AudioService';
 
 const VOICE_DOWNLOADING_TIP = '正在下载英语语音包，完成后可发音…';
@@ -79,6 +83,26 @@ struct Index {
   @State skillSpeaking: number = 0;
   @State skillReading: number = 0;
   @State assessments: AssessmentRecord[] = [];
+  @State monthlyReports: MonthlyReport[] = [];
+  @State monthlyDueAt: number = 0;
+  @State monthlyDue: boolean = false;
+  @State reviewBoostActive: boolean = false;
+  @State reviewBoostUntil: number = 0;
+  @State mQuestions: MonthlyQuestion[] = [];
+  @State mIndex: number = 0;
+  @State mCorrect: number = 0;
+  @State mStartedAt: number = 0;
+  @State mListeningRating: string = '';
+  @State mReadingRating: string = '';
+  @State mListenChecks: boolean[] = [false, false, false];
+  @State mReadChecks: boolean[] = [false, false, false];
+  @State mFluency: number = 3;
+  @State mVocabStars: number = 3;
+  @State mIntelligibility: number = 3;
+  @State mReport: MonthlyReport | null = null;
+  @State mHistory: boolean = false;
+  @State mMessage: string = '';
+  @State confirmClear: boolean = false;
   private progressMap: Record<string, WordProgress> = {};
   private allLogs: PlanLog[] = [];
   private audio: AudioService = new AudioService();
@@ -188,12 +212,20 @@ struct Index {
     this.allLogs = await this.repo.getLogs();
     this.bookmarks = await this.repo.getBookmarks();
     const settings = this.repo.getSettings();
-    const date = localDate(Date.now());
+    const now = Date.now();
+    const date = localDate(now);
     const learnedNewToday = Object.keys(this.progressMap).filter((word: string) =>
       localDate(this.progressMap[word].firstLearnedAt) === date).length;
+    const baseNew = settings.newWordsPerDay || dailyNewWords(settings.level as Level);
+    const boostUntil = settings.reviewBoostUntil || 0;
     const remainingNew = Math.max(0,
-      (settings.newWordsPerDay || dailyNewWords(settings.level as Level)) - learnedNewToday);
-    const plan = buildTodayPlan(Date.now(), settings.level as Level, settings.dailyMinutes,
+      effectiveNewWords(baseNew, boostUntil, now) - learnedNewToday);
+    const dueAt = settings.nextMonthlyTestAt || cycleDueFromStart(settings.startDate);
+    this.monthlyDueAt = dueAt;
+    this.monthlyDue = isMonthlyDue(dueAt, now);
+    this.reviewBoostUntil = boostUntil;
+    this.reviewBoostActive = boostUntil > 0 && now < boostUntil;
+    const plan = buildTodayPlan(now, settings.level as Level, settings.dailyMinutes,
       this.repo.getWords(), this.progressMap, this.allLogs, this.resources as PlanResource[],
       remainingNew);
     this.todayTasks = plan.tasks;
@@ -231,6 +263,7 @@ struct Index {
       this.progressMap = await this.repo.getProgress();
       this.allLogs = await this.repo.getLogs();
       this.assessments = await this.repo.getAssessments();
+      this.monthlyReports = await this.repo.getMonthlyReports();
       this.refreshStats();
     } catch (error) {
       console.error('Load progress tab failed: ' + String(error));
@@ -277,13 +310,254 @@ struct Index {
   private assessmentLabel(item: AssessmentRecord): string {
     const date = localDate(item.finishedAt);
     if (item.type === 'monthly') {
-      return date + ' · 月度小测 · 结果 ' + item.levelSuggested;
+      let label = date + ' · 月度小测 · 综合 ' + item.totalScore + ' 分 · ' + suggestionLabel(item.suggestion);
+      if (item.levelAfter) label += ' → 已升 ' + item.levelAfter;
+      else if (item.suggestion === 'upgrade') label += '（建议 ' + item.levelSuggested + '）';
+      return label;
     }
     const finalLevel = item.externalLevel ? item.externalLevel : item.levelSuggested;
     if (item.externalLevel && item.externalLevel !== item.levelSuggested) {
       return date + ' · 定级评估 · 结果 ' + finalLevel + '（估测建议 ' + item.levelSuggested + '）';
     }
     return date + ' · 定级评估 · 结果 ' + finalLevel;
+  }
+
+  private monthlyDueText(): string {
+    if (this.monthlyDueAt <= 0) return '完成定级后每 30 天一次月度小测';
+    if (this.monthlyDue) return '月度小测已到期（每 30 天一次）';
+    return '下次月度小测：' + localDate(this.monthlyDueAt);
+  }
+
+  private startTts(): void {
+    this.audio.initTts(() => {
+      this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+    }, (state: TtsInitState) => {
+      if (state === 'downloading') this.audioMessage = VOICE_DOWNLOADING_TIP;
+      else if (state === 'ready' && this.audioMessage === VOICE_DOWNLOADING_TIP) this.audioMessage = '';
+    }).then((ready: boolean) => {
+      this.ttsReady = ready;
+      if (!ready && this.audioMessage !== VOICE_DOWNLOADING_TIP) this.audioMessage = '本机英语离线语音不可用';
+    });
+  }
+
+  private async beginMonthly(): Promise<void> {
+    try {
+      this.progressMap = await this.repo.getProgress();
+      this.allLogs = await this.repo.getLogs();
+      const settings = this.repo.getSettings();
+      const words = this.repo.getWords();
+      const targets = selectMonthlyTargets(words, this.progressMap,
+        settings.level as Level, Date.now(), 20, 12);
+      this.mQuestions = buildMonthlyQuestions(targets, words);
+      this.mIndex = 0;
+      this.mCorrect = 0;
+      this.mStartedAt = Date.now();
+      this.mListeningRating = '';
+      this.mReadingRating = '';
+      this.mListenChecks = [false, false, false];
+      this.mReadChecks = [false, false, false];
+      this.mFluency = 3;
+      this.mVocabStars = 3;
+      this.mIntelligibility = 3;
+      this.mReport = null;
+      this.mHistory = false;
+      this.mMessage = '';
+      this.isRecording = false;
+      this.hasRecording = false;
+      this.micDenied = false;
+      this.audioMessage = '';
+      this.phase = 'monthlyVocab';
+    } catch (error) {
+      this.mMessage = '准备月度小测失败：' + String(error);
+      console.error('Begin monthly failed: ' + String(error));
+    }
+  }
+
+  private answerMonthly(option: string): void {
+    if (option === this.mQuestions[this.mIndex].correct) this.mCorrect++;
+    if (this.mIndex + 1 < this.mQuestions.length) {
+      this.mIndex++;
+      return;
+    }
+    this.audioMessage = '';
+    this.phase = 'monthlyTasks';
+    this.startTts();
+  }
+
+  private toggleCheck(listening: boolean, index: number): void {
+    if (listening) {
+      const next = this.mListenChecks.slice();
+      next[index] = !next[index];
+      this.mListenChecks = next;
+    } else {
+      const next = this.mReadChecks.slice();
+      next[index] = !next[index];
+      this.mReadChecks = next;
+    }
+  }
+
+  private monthlyResource(skill: string): ResourceRecord | null {
+    const level = this.repo.getSettings().level;
+    const pool = this.resources.filter((item) => item.skill === skill && item.role === 'primary' &&
+      item.reachability === 'reachable' && item.levels.includes(level));
+    if (!pool.length) return null;
+    const logs = this.allLogs;
+    const lastUsed = (id: string): number => {
+      const matching = logs.filter((log) => log.skill === skill && log.resourceId === id);
+      return matching.length ? Math.max(...matching.map((log) => log.completedAt)) : -1;
+    };
+    pool.sort((a, b) => lastUsed(a.id) - lastUsed(b.id) || a.id.localeCompare(b.id));
+    return pool[0];
+  }
+
+  private monthlySpeechTitle(): string {
+    const titles: string[] = this.currentLevel === 'A1' ?
+      ['用 3 句话介绍你自己', '用 3 句话说说你的房间', '用 3 句话说说你的一天'] :
+      this.currentLevel === 'A2' ?
+        ['用 4 句话说说你最近一次购物', '用 4 句话介绍你常去的一家店', '用 4 句话说说上周末'] :
+        this.currentLevel === 'B1' ?
+          ['用 5 句话说说最近一次出行', '用 5 句话说说你如何解决一个小问题', '用 5 句话说说你的工作或学习'] :
+          ['用 5–6 句话谈谈你对一个日常话题的看法', '用 5–6 句话描述一次印象深刻的对话', '用 5–6 句话说明你的一个长期计划'];
+    return titles[new Date().getDate() % 3];
+  }
+
+  private monthlySpeechSentences(): string[] {
+    if (this.currentLevel === 'A1') {
+      return ['I live in a small city.', 'I get up at seven every day.', 'I like to read English in the evening.'];
+    }
+    if (this.currentLevel === 'A2') {
+      return ['Last weekend I went shopping with my friend.', 'The shop was not very big, but it had many things.',
+        'I bought a jacket and we had lunch together.'];
+    }
+    if (this.currentLevel === 'B1') {
+      return ['Last month I took a short trip to a nearby town.', 'The train was crowded, so I left early in the morning.',
+        'I enjoyed the trip and would like to go again.'];
+    }
+    return ['I have been thinking about this question for a long time.', 'In my view, the most important thing is to listen first.',
+      'That is why I want to share my own experience with you.'];
+  }
+
+  private async submitMonthly(): Promise<void> {
+    try {
+      if (this.isRecording) { await this.audio.stop(); this.isRecording = false; this.hasRecording = true; }
+      await this.audio.deleteRecording();
+      this.hasRecording = false;
+      this.progressMap = await this.repo.getProgress();
+      this.allLogs = await this.repo.getLogs();
+      const settings = this.repo.getSettings();
+      const now = Date.now();
+      const stats = buildStudyStats(now, this.allLogs, this.progressMap);
+      const period = periodProgress(now, settings.startDate, this.allLogs);
+      const self: MonthlySelf = { listening: this.mListeningRating, reading: this.mReadingRating,
+        fluency: this.mFluency, vocabulary: this.mVocabStars, intelligibility: this.mIntelligibility };
+      const input: MonthlyReportInput = {
+        startedAt: this.mStartedAt, finishedAt: now, levelBefore: settings.level,
+        periodStart: period.start, periodEnd: period.end, periodDays: period.days,
+        vocabCorrect: this.mCorrect, vocabTotal: this.mQuestions.length,
+        completedTasks: period.completed, possibleTasks: period.possible,
+        completionRate: period.rate, self,
+        listeningChecks: this.mListenChecks.filter((value: boolean) => value).length,
+        readingChecks: this.mReadChecks.filter((value: boolean) => value).length,
+        studyDays: period.studyDays, totalMinutes: stats.totalMinutes,
+        learned: stats.learned, mastered: stats.mastered
+      };
+      const report = buildMonthlyReport(input);
+      await this.repo.saveMonthlyReport(report);
+      this.mReport = report;
+      this.mHistory = false;
+      this.mMessage = '';
+      this.phase = 'monthlyReport';
+      await this.refreshToday();
+    } catch (error) {
+      this.mMessage = '生成月度报告失败：' + String(error);
+    }
+  }
+
+  private async acceptUpgrade(): Promise<void> {
+    const report = this.mReport;
+    if (!report) return;
+    try {
+      await this.repo.applyMonthlyUpgrade(report.finishedAt, report.suggestedLevel as Level);
+      this.currentLevel = report.suggestedLevel;
+      await this.refreshToday();
+      await this.loadProgressTab();
+      const matched = this.monthlyReports.find((item) => item.finishedAt === report.finishedAt);
+      if (matched) this.mReport = matched;
+      this.mHistory = true;
+      this.mMessage = '已切换到 ' + report.suggestedLevel + '：词带与资源池已更新。';
+    } catch (error) {
+      this.mMessage = '升级失败：' + String(error);
+    }
+  }
+
+  private declineUpgrade(): void {
+    const before = this.mReport ? this.mReport.levelBefore : this.currentLevel;
+    this.mHistory = true;
+    this.mMessage = '已保持 ' + before + '，可继续按当前节奏学习。';
+  }
+
+  private openMonthlyHistory(item: MonthlyReport): void {
+    this.mReport = item;
+    this.mHistory = true;
+    this.mMessage = '';
+    this.phase = 'monthlyReport';
+  }
+
+  private async changeDailyMinutes(minutes: number): Promise<void> {
+    try {
+      this.dailyMinutes = minutes;
+      await this.repo.saveDailyMinutes(minutes);
+      if (this.repo.getSettings().level) await this.refreshToday();
+    } catch (error) {
+      this.mMessage = '保存每日时长失败：' + String(error);
+    }
+  }
+
+  private async clearAllData(): Promise<void> {
+    try {
+      if (this.isRecording) { await this.audio.stop(); this.isRecording = false; }
+      await this.audio.deleteRecording();
+      await this.repo.clearAllData();
+      this.currentLevel = '';
+      this.dailyMinutes = 25;
+      this.todayTasks = [];
+      this.todayQueue = [];
+      this.allLogs = [];
+      this.progressMap = {};
+      this.bookmarks = [];
+      this.assessments = [];
+      this.monthlyReports = [];
+      this.mReport = null;
+      this.mHistory = false;
+      this.mMessage = '';
+      this.confirmClear = false;
+      this.hasRecording = false;
+      this.isRecording = false;
+      this.monthlyDueAt = 0;
+      this.monthlyDue = false;
+      this.reviewBoostActive = false;
+      this.reviewBoostUntil = 0;
+      this.completedCount = 0;
+      this.streak = 0;
+      this.statStreak = 0;
+      this.statLongest = 0;
+      this.statStudyDays = 0;
+      this.statMinutes = 0;
+      this.statLearned = 0;
+      this.statMastered = 0;
+      this.statLearning = 0;
+      this.statDue = 0;
+      this.skillVocab = 0;
+      this.skillListening = 0;
+      this.skillSpeaking = 0;
+      this.skillReading = 0;
+      this.selectedTab = 0;
+      this.phase = 'welcome';
+    } catch (error) {
+      this.mMessage = '清空数据失败：' + String(error);
+      this.confirmClear = false;
+      this.phase = 'home';
+    }
   }
 
   private async beginSession(): Promise<void> {
@@ -595,6 +869,18 @@ struct Index {
     }.margin({ top: 16, bottom: 10 })
     if (this.completedCount === 4) Text('今日达标 ✓').fontSize(22).fontColor('#176381')
     Column({ space: 8 }) {
+      Text(this.monthlyDueText()).fontSize(17).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      if (this.reviewBoostActive) {
+        Text('巩固期至 ' + localDate(this.reviewBoostUntil) + '：每日新词减半，优先复习').fontSize(13).fontColor('#A45B3D')
+      }
+      Button(this.monthlyDue ? '开始月度小测' : '提前开始月度小测').width('100%')
+        .backgroundColor(this.monthlyDue ? '#176381' : '#E8F4F7')
+        .fontColor(this.monthlyDue ? '#FFFFFF' : '#176381')
+        .onClick(() => { this.beginMonthly(); })
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor(this.monthlyDue ? '#FFF4E5' : '#F2F7F8').borderRadius(12)
+      .margin({ bottom: 4 })
+    Column({ space: 8 }) {
       Text('词汇 · ' + (this.vocabDone ? '已完成' : '未完成')).fontSize(21).fontWeight(FontWeight.Bold)
       Text('到期复习 ' + this.dueCount + ' · 新词 ' + this.freshCount + ' · 预计 ' +
         Math.max(3, Math.round(this.dailyMinutes * 0.3)) + ' 分钟').fontSize(16)
@@ -680,6 +966,240 @@ struct Index {
   }
 
   @Builder
+  private monthlyVocabView() {
+    Column({ space: 14 }) {
+      this.heading('月度小测 · 词汇卷', '共 ' + this.mQuestions.length + ' 题，看英文选中文')
+      Text((this.mIndex + 1) + ' / ' + this.mQuestions.length).fontSize(16).fontColor('#617483')
+      Progress({ value: this.mIndex + 1, total: this.mQuestions.length }).color('#176381')
+      Blank()
+      Text(this.mQuestions[this.mIndex].word).fontSize(40).fontWeight(FontWeight.Bold).fontColor('#18364A')
+        .width('100%').textAlign(TextAlign.Center)
+      ForEach(this.mQuestions[this.mIndex].options, (option: string) => {
+        Button(option).width('100%').height(60).fontSize(17).fontColor('#18364A').backgroundColor('#E8F4F7')
+          .onClick(() => { this.answerMonthly(option); })
+      }, (option: string, index: number) => 'mqv-' + this.mIndex + '-' + index + '-' + option)
+      Blank()
+      Text('答完自动进入听力、口语、阅读自评').fontSize(13).fontColor('#617483')
+    }.padding(24).width('100%').height('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private monthlyTasksView() {
+    Scroll() {
+      Column({ space: 14 }) {
+        this.heading('月度小测 · 综合任务', '听力/阅读完成 3 条自检，口语录音后自评')
+        Text('① 听力自评（10 分钟以内）').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
+        if (this.monthlyResource('listening')) {
+          Text('本月资源：' + this.monthlyResource('listening')!.title + ' · ' +
+            this.monthlyResource('listening')!.provider).fontSize(15).fontColor('#18364A')
+          Button('打开听力资源 ↗').width('100%').fontColor('#176381').backgroundColor('#E8F4F7')
+            .onClick(() => { this.openLearningLink(this.monthlyResource('listening')!.url); })
+        }
+        ForEach(['能说出大意', '抓到关键信息', '生词不超过几个'], (label: string, index: number) => {
+          Button((this.mListenChecks[index] ? '☑ ' : '☐ ') + label).width('100%').fontSize(15)
+            .fontColor('#18364A').backgroundColor('#F2F7F8')
+            .onClick(() => { this.toggleCheck(true, index); })
+        }, (label: string, index: number) => 'lc-' + index + '-' + this.mListenChecks[index])
+        Text('自评：这次听懂了多少？').fontSize(15).fontColor('#617483')
+        Row({ space: 6 }) {
+          ForEach(['听懂 <30%', '听懂 30–70%', '听懂 >70%'], (value: string) => {
+            Button(value).layoutWeight(1).fontSize(12).padding({ left: 0, right: 0 })
+              .backgroundColor(this.mListeningRating === value ? '#176381' : '#E8F4F7')
+              .fontColor(this.mListeningRating === value ? '#FFFFFF' : '#18364A')
+              .onClick(() => { this.mListeningRating = value; })
+          })
+        }
+
+        Text('② 阅读自评').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A').margin({ top: 8 })
+        if (this.monthlyResource('reading')) {
+          Text('本月资源：' + this.monthlyResource('reading')!.title + ' · ' +
+            this.monthlyResource('reading')!.provider).fontSize(15).fontColor('#18364A')
+          Button('打开阅读资源 ↗').width('100%').fontColor('#176381').backgroundColor('#E8F4F7')
+            .onClick(() => { this.openLearningLink(this.monthlyResource('reading')!.url); })
+        }
+        ForEach(['能说出大意', '抓到关键信息', '生词不超过几个'], (label: string, index: number) => {
+          Button((this.mReadChecks[index] ? '☑ ' : '☐ ') + label).width('100%').fontSize(15)
+            .fontColor('#18364A').backgroundColor('#F2F7F8')
+            .onClick(() => { this.toggleCheck(false, index); })
+        }, (label: string, index: number) => 'rc-' + index + '-' + this.mReadChecks[index])
+        Text('自评：这篇读懂了多少？').fontSize(15).fontColor('#617483')
+        Row({ space: 6 }) {
+          ForEach(['理解 <50%', '理解 50–80%', '理解 >80%'], (value: string) => {
+            Button(value).layoutWeight(1).fontSize(12).padding({ left: 0, right: 0 })
+              .backgroundColor(this.mReadingRating === value ? '#176381' : '#E8F4F7')
+              .fontColor(this.mReadingRating === value ? '#FFFFFF' : '#18364A')
+              .onClick(() => { this.mReadingRating = value; })
+          })
+        }
+
+        Text('③ 口语录音（30–60 秒）与自评').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A').margin({ top: 8 })
+        Text('本月情景：' + this.monthlySpeechTitle()).fontSize(18).fontColor('#18364A')
+        Text('参考表达（应用内置练习示例句）：').fontSize(14).fontColor('#617483')
+        ForEach(this.monthlySpeechSentences(), (line: string, index: number) => {
+          Text(line).fontSize(17).fontColor('#18364A')
+          Button('🔊 示范播放').enabled(this.ttsReady).height(38).fontSize(13)
+            .onClick(() => {
+              if (!this.audio.speak(line)) { this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用'; }
+            })
+        }, (line: string, index: number) => 'mss-' + index)
+        Text('录音仅保存在本机').fontSize(14).fontColor('#617483')
+        Button(this.isRecording ? '停止录音' : (this.hasRecording ? '重新录音' : '开始录音（30–60 秒）'))
+          .width('100%').onClick(() => { this.recordAction(); })
+        if (this.hasRecording) {
+          Button('回放录音').onClick(async () => {
+            this.audioMessage = '正在回放…';
+            const ok = await this.audio.play(() => { this.audioMessage = '回放结束，可重录或自评'; });
+            if (ok) this.audioMessage = '正在回放录音（仅本机）'; else this.audioMessage = '回放失败，请重录后再试';
+          })
+          Button('删除录音').onClick(async () => {
+            try { await this.audio.deleteRecording(); }
+            catch (error) { console.error('Delete monthly recording failed: ' + String(error)); }
+            this.hasRecording = false;
+            this.audioMessage = '录音已删除';
+          })
+        }
+        if (this.audioMessage) Text(this.audioMessage).fontSize(14).fontColor('#A45B3D')
+        Text('回放后自评：流畅度 ' + this.mFluency + ' / 5').fontSize(16)
+        Row({ space: 6 }) {
+          ForEach([1, 2, 3, 4, 5], (star: number) => {
+            Button(star <= this.mFluency ? '★' : '☆').layoutWeight(1).fontSize(20)
+              .onClick(() => { this.mFluency = star; })
+          })
+        }
+        Text('词汇 ' + this.mVocabStars + ' / 5').fontSize(16)
+        Row({ space: 6 }) {
+          ForEach([1, 2, 3, 4, 5], (star: number) => {
+            Button(star <= this.mVocabStars ? '★' : '☆').layoutWeight(1).fontSize(20)
+              .onClick(() => { this.mVocabStars = star; })
+          })
+        }
+        Text('可理解度 ' + this.mIntelligibility + ' / 5').fontSize(16)
+        Row({ space: 6 }) {
+          ForEach([1, 2, 3, 4, 5], (star: number) => {
+            Button(star <= this.mIntelligibility ? '★' : '☆').layoutWeight(1).fontSize(20)
+              .onClick(() => { this.mIntelligibility = star; })
+          })
+        }
+        if (this.mMessage) Text(this.mMessage).fontSize(14).fontColor('#A45B3D')
+        Button('生成月度报告').width('100%').height(55).backgroundColor('#176381')
+          .enabled(this.mListeningRating.length > 0 && this.mReadingRating.length > 0)
+          .onClick(() => { this.submitMonthly(); })
+        if (this.mListeningRating.length === 0 || this.mReadingRating.length === 0) {
+          Text('请先完成听力和阅读自评').fontSize(13).fontColor('#617483')
+        }
+        Button('放弃本次小测').width('100%').onClick(async () => {
+          if (this.isRecording) { await this.audio.stop(); this.isRecording = false; }
+          await this.audio.deleteRecording();
+          this.hasRecording = false;
+          this.phase = 'home';
+          await this.refreshToday();
+        })
+      }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private monthlyReportView() {
+    Scroll() {
+      Column({ space: 14 }) {
+        this.heading(this.mHistory ? '月度报告' : '月度报告已生成', '学习进度评估，不是官方等级证书')
+        Column({ space: 4 }) {
+          Text(String(this.mReport!.totalScore)).fontSize(58).fontWeight(FontWeight.Bold).fontColor('#176381')
+          Text('综合评估分 · ' + localDate(this.mReport!.finishedAt)).fontSize(14).fontColor('#617483')
+        }.width('100%').alignItems(HorizontalAlign.Center).padding(18)
+          .backgroundColor('#F2F7F8').borderRadius(12)
+        Column({ space: 8 }) {
+          Text('分项').fontSize(19).fontWeight(FontWeight.Bold).fontColor('#18364A')
+          Text('词汇 ' + this.mReport!.vocabCorrect + ' / ' + this.mReport!.vocabTotal + ' → ' +
+            this.mReport!.vocabScore + ' 分（权重 60%）').fontSize(16).fontColor('#18364A')
+          Text('任务完成率 ' + Math.round(this.mReport!.completionRate * 100) + '%（' +
+            this.mReport!.completedTasks + ' / ' + this.mReport!.possibleTasks + '，权重 20%）')
+            .fontSize(16).fontColor('#18364A')
+          Text('自评均分 ' + this.mReport!.selfAvg + ' / 5（权重 20%）').fontSize(16).fontColor('#18364A')
+          Text('听力：' + this.mReport!.listeningRating + ' · 阅读：' + this.mReport!.readingRating)
+            .fontSize(14).fontColor('#617483')
+          Text('口语：流畅度 ' + this.mReport!.fluency + ' · 词汇 ' + this.mReport!.vocabStars +
+            ' · 可理解度 ' + this.mReport!.intelligibility).fontSize(14).fontColor('#617483')
+        }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+          .backgroundColor('#F2F7F8').borderRadius(12)
+        Column({ space: 8 }) {
+          Text('评估周期学习概况').fontSize(19).fontWeight(FontWeight.Bold).fontColor('#18364A')
+          Text('评估周期 ' + this.mReport!.periodStart + ' 至 ' + this.mReport!.periodEnd +
+            '（' + this.mReport!.periodDays + ' 天）').fontSize(14).fontColor('#18364A')
+          Text('学习 ' + this.mReport!.studyDays + ' 天 · 约 ' + this.mReport!.totalMinutes +
+            ' 分钟 · 完成 ' + this.mReport!.completedTasks + ' 项任务').fontSize(15).fontColor('#18364A')
+          Text('累计已学 ' + this.mReport!.learned + ' 词 · 已掌握 ' + this.mReport!.mastered + ' 词')
+            .fontSize(15).fontColor('#18364A')
+        }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+          .backgroundColor('#F2F7F8').borderRadius(12)
+        Column({ space: 8 }) {
+          Text('结论与建议').fontSize(19).fontWeight(FontWeight.Bold).fontColor('#18364A')
+          Text(this.mReport!.message).fontSize(16).lineHeight(25).fontColor('#18364A')
+          if (this.mReport!.levelAfter) {
+            Text('已升级到 ' + this.mReport!.levelAfter + '，词带与资源池已更新。')
+              .fontSize(15).fontColor('#176381')
+          }
+        }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+          .backgroundColor('#F2F7F8').borderRadius(12)
+        if (!this.mHistory && this.mReport!.suggestion === 'upgrade' && !this.mReport!.levelAfter) {
+          Button('升级到 ' + this.mReport!.suggestedLevel + '（切换词带与资源）').width('100%').height(54)
+            .backgroundColor('#176381').onClick(() => { this.acceptUpgrade(); })
+          Button('暂不升级，保持 ' + this.mReport!.levelBefore).width('100%').height(50)
+            .fontColor('#176381').backgroundColor('#E8F4F7').onClick(() => { this.declineUpgrade(); })
+        }
+        if (this.mHistory && this.mReport!.suggestion === 'upgrade' && !this.mReport!.levelAfter) {
+          Text('当时未选择升级，保持 ' + this.mReport!.levelBefore + '。').fontSize(14).fontColor('#617483')
+        }
+        if (this.mMessage) Text(this.mMessage).fontSize(14).fontColor('#176381')
+        Text('说明：' + REPORT_DISCLAIMER + '报告基于本机学习记录生成。')
+          .fontSize(13).fontColor('#617483')
+        Button('返回进度').width('100%').height(50).margin({ top: 8 }).onClick(async () => {
+          this.phase = 'home'; this.selectedTab = 2; await this.loadProgressTab();
+        })
+        Button('返回今日').width('100%').height(48).fontColor('#176381').backgroundColor('#E8F4F7')
+          .onClick(async () => {
+            this.phase = 'home'; this.selectedTab = 0; await this.refreshToday();
+          })
+      }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private policySection(title: string, body: string) {
+    Column({ space: 4 }) {
+      Text(title).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      Text(body).fontSize(15).lineHeight(25).fontColor('#18364A')
+    }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private privacyView() {
+    Scroll() {
+      Column({ space: 12 }) {
+        this.heading('隐私政策', '生效日期：2026-12-19')
+        Text('日常英语 DailyTalk（com.yongjie.dailytalk）是纯本地的成人日常英语自学辅助工具。')
+          .fontSize(16).lineHeight(26).fontColor('#18364A')
+        this.policySection('1. 我们收集什么',
+          '不收集、不上传任何个人信息。应用无账号体系、无广告、无统计或分析 SDK，也不会把学习数据发送到任何服务器。')
+        this.policySection('2. 保存在本机的数据',
+          '学习记录、词卡进度、测评与月度报告、收藏和设置保存在本机应用数据库与偏好设置中；口语录音保存在应用本机目录。')
+        this.policySection('3. 权限说明',
+          '仅申请麦克风权限，用于口语录音，且只在你主动点击“开始录音”时申请。拒绝后仍可使用除录音以外的全部功能，录音可随时删除。不申请位置、通讯录、存储、相机等权限。')
+        this.policySection('4. 第三方学习资源',
+          '听力、阅读、口语和词典内容通过系统浏览器打开第三方网站，适用该网站自己的隐私政策与版权条款。本应用不内嵌其内容，也不会向第三方传递你的学习数据。')
+        this.policySection('5. 数据删除',
+          '可在「我的 → 清空数据」一键删除全部本机数据；卸载应用也会同时删除本机数据。')
+        this.policySection('6. 未成年人',
+          '本应用面向成年人的日常英语自学，不面向儿童，也不包含任何课程售卖或培训服务。')
+        this.policySection('7. 政策更新与联系',
+          '隐私政策更新会在应用内和开源仓库公布。如有疑问，请通过 GitHub 仓库 yyj7315/dailytalk 的 Issues 联系。')
+        Button('返回我的').width('100%').height(50).fontColor('#176381').backgroundColor('#E8F4F7')
+          .onClick(() => { this.phase = 'home'; this.selectedTab = 3; })
+      }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
   private progressView() {
     this.heading('进度', '数据只保存在本机，按每日任务完成情况汇总')
     Row({ space: 8 }) {
@@ -757,14 +1277,36 @@ struct Index {
       .backgroundColor('#F2F7F8').borderRadius(12)
 
     Column({ space: 10 }) {
+      Text('月度小测与报告').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      Text(this.monthlyDueText()).fontSize(15).fontColor('#617483')
+      if (this.reviewBoostActive) {
+        Text('巩固期至 ' + localDate(this.reviewBoostUntil) + '：每日新词减半，优先复习').fontSize(13).fontColor('#A45B3D')
+      }
+      Button(this.monthlyDue ? '开始月度小测' : '提前开始月度小测').width('100%').backgroundColor('#176381')
+        .onClick(() => { this.beginMonthly(); })
+      if (this.monthlyReports.length === 0) {
+        Text('暂无月度报告').fontSize(14).fontColor('#617483')
+      }
+      ForEach(this.monthlyReports, (item: MonthlyReport) => {
+        Button(localDate(item.finishedAt) + ' · 综合 ' + item.totalScore + ' 分 · ' +
+          suggestionLabel(item.suggestion) + (item.levelAfter ? ' → ' + item.levelAfter : '') + ' · 查看')
+          .width('100%').fontSize(14).fontColor('#176381').backgroundColor('#E8F4F7')
+          .onClick(() => { this.openMonthlyHistory(item); })
+      }, (item: MonthlyReport) => 'monthly-' + item.finishedAt)
+      Text('每 30 天一次，10–15 分钟：词汇 20 题 + 听力/阅读自检 + 口语录音自评。')
+        .fontSize(13).fontColor('#617483')
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+
+    Column({ space: 10 }) {
       Text('定级与测评记录').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
       if (this.assessments.length === 0) {
         Text('暂无记录').fontSize(15).fontColor('#617483')
       }
       ForEach(this.assessments, (item: AssessmentRecord) => {
         Text(this.assessmentLabel(item)).fontSize(15).fontColor('#18364A')
-      }, (item: AssessmentRecord) => item.type + '-' + item.finishedAt)
-      Text('完成首次月度小测后，这里还会显示月度报告历史。')
+      }, (item: AssessmentRecord) => item.type + '-' + item.finishedAt + '-' + item.levelAfter + '-' + item.totalScore)
+      Text('定级评估与月度小测结果都只保存在本机。')
         .fontSize(13).fontColor('#617483').margin({ top: 4 })
     }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
       .backgroundColor('#F2F7F8').borderRadius(12)
@@ -883,6 +1425,14 @@ struct Index {
         this.wordEndView()
       } else if (this.phase === 'taskDetail') {
         this.taskDetailView()
+      } else if (this.phase === 'monthlyVocab') {
+        this.monthlyVocabView()
+      } else if (this.phase === 'monthlyTasks') {
+        this.monthlyTasksView()
+      } else if (this.phase === 'monthlyReport') {
+        this.monthlyReportView()
+      } else if (this.phase === 'privacy') {
+        this.privacyView()
       } else if (this.phase === 'about') {
         Scroll() {
           Column({ space: 18 }) {
@@ -919,12 +1469,45 @@ struct Index {
               } else {
                 this.heading('我的', '本地学习设置')
                 Text('当前级别  ' + this.currentLevel).fontSize(21).fontColor('#176381')
-                Text('每日时长  ' + this.dailyMinutes + ' 分钟').fontSize(18)
-                Button('重新定级').width('100%').height(52).margin({ top: 22 })
+                Text('每日目标 ' + this.dailyMinutes + ' 分钟').fontSize(18).margin({ top: 10 })
+                Row({ space: 8 }) {
+                  ForEach([15, 25, 35], (minutes: number) => {
+                    Button(minutes + ' 分钟').layoutWeight(1)
+                      .backgroundColor(this.dailyMinutes === minutes ? '#176381' : '#E8F4F7')
+                      .fontColor(this.dailyMinutes === minutes ? '#FFFFFF' : '#18364A')
+                      .onClick(() => { this.changeDailyMinutes(minutes); })
+                  })
+                }.width('100%')
+                if (this.reviewBoostActive) {
+                  Text('巩固期至 ' + localDate(this.reviewBoostUntil) + '：每日新词减半，优先复习到期词')
+                    .fontSize(14).fontColor('#A45B3D')
+                }
+                Button('重新定级').width('100%').height(52).margin({ top: 16 })
                   .backgroundColor('#176381').onClick(() => { this.beginPlacement(); })
+                Button('隐私政策').width('100%').height(52)
+                  .fontColor('#176381').backgroundColor('#E8F4F7')
+                  .onClick(() => { this.phase = 'privacy'; })
                 Button('关于 / 开源与来源声明').width('100%').height(52)
                   .fontColor('#176381').backgroundColor('#E8F4F7')
                   .onClick(() => { this.phase = 'about'; })
+                Button('清空本机数据').width('100%').height(52)
+                  .fontColor('#B3261E').backgroundColor('#FDECEA')
+                  .onClick(() => { this.confirmClear = true; })
+                if (this.confirmClear) {
+                  Column({ space: 8 }) {
+                    Text('确认清空本机全部学习数据？').fontSize(17).fontWeight(FontWeight.Bold).fontColor('#B3261E')
+                    Text('将删除全部学习记录、词卡进度、测评报告与收藏，且无法恢复。应用会回到初始设置。')
+                      .fontSize(14).lineHeight(23).fontColor('#18364A')
+                    Row({ space: 8 }) {
+                      Button('取消').layoutWeight(1).backgroundColor('#E8F4F7').fontColor('#18364A')
+                        .onClick(() => { this.confirmClear = false; })
+                      Button('确认清空').layoutWeight(1).backgroundColor('#B3261E').fontColor('#FFFFFF')
+                        .onClick(() => { this.clearAllData(); })
+                    }.width('100%')
+                  }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+                    .backgroundColor('#FDECEA').borderRadius(12).border({ width: 1, color: '#B3261E' })
+                }
+                if (this.mMessage) Text(this.mMessage).fontSize(14).fontColor('#A45B3D')
               }
             }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
           }.layoutWeight(1)
