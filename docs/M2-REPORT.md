@@ -45,12 +45,32 @@
 
 ### 走查过程中的其它事实
 
-- **TTS 不可用**：应用 `textToSpeech.createEngine({language:'en-US', person:8, online:1})` 在本机失败，hilog 见系统 TTS 服务 `HiAI_TtsEngine: Invalid relative path` / `createEngine by promise failed`。SDK 文档注明英文男/女声（person 8）为 “download required”，判断为本机未下载英语离线语音包。应用已优雅降级：语音按钮置灰并提示“本机英语离线语音不可用”，不崩溃、不阻塞打卡。但**词汇/例句/示范朗读在真机上目前没有声音**，属核心体验缺口，见遗留。
+- **TTS 不可用（已于 2026-12-19 修复）**：M2 走查时 `textToSpeech.createEngine({language:'en-US', person:8, online:1})` 在本机失败，hilog 见系统 TTS 服务 `HiAI_TtsEngine: Invalid relative path` / `createEngine by promise failed`。SDK 文档注明英文女声（person 8）为 “download required”，判断为本机未下载英语离线语音包。应用此前已优雅降级：语音按钮置灰并提示“本机英语离线语音不可用”，不崩溃、不阻塞打卡。后续按方案 (a) 在 `AudioService` 增加语音包查询与下载（见下方“语音包下载（TTS）真机验证”），现已可在真机发声。
 - 走查中一次定位点击（“打不开？”按钮）因界面滚动偏移未命中，应用退到后台/最近任务后该点击落到桌面并打开了第三方应用“中国电信”；未点击其中任何授权或确认，随即用 `aa force-stop` 结束该第三方应用并返回桌面重新启动日常英语。属验证脚本坐标问题，与应用代码无关；本报告保留记录以免误读日志中的 `RecentExit`。
 
 ## 遗留问题（待后续里程碑或阿杰决定）
 
-1. **TTS 前置**：需在 M3 前决定英文发音方案：(a) 用 `textToSpeech.listVoices` 查询并 `downloadVoice` 下载 person 8 语音包（需网络、体积/耗时待真机验证）；(b) 保留不可用时置灰，并在“我的”页给出系统设置下载指引；(c) 词汇查词跳词典页面听发音。当前不阻塞 M2 验收，但影响“听发音”体验。
 2. **资源池缺口未变**：听力同级 reachable primary 4 条、阅读 2 条、口语 2 条；B2 阅读无可用 backup，口语 backup 为 blocked。按“用尽前不重复”轮换，无法实现 14 天不重复；“每技能每级 2 主 2 备”仍未达标，待补候选并真机实测。
 3. **未在 M2 范围**：月测、热力图、连续天数规则、清空数据、真实定级自测等属 M3；进度页当前只读展示“连续学习 1 天 / 今日完成 4/4”。
 4. **正式发布前置**：M4 上架准备（正式发布证书、隐私政策、软著、APP 备案、华为类目/资质确认）尚未开始。
+
+## 补充：语音包下载（TTS）真机验证（2026-12-19）
+
+按阿杰选定的方案 (a)，`AudioService.initTts` 改为先确保英语语音包就绪再创建引擎：
+
+- 流程：`textToSpeech.listVoices({ requestId, online: 1 })` 查找 `person === 8` 且语言为 `en-US/en_US` 的条目 → `status === 'INSTALLED'` 直接就绪；`status === 'GA'` 调 `textToSpeech.downloadVoice({ requestId, language, person, style })` 并监听 `start/progress/complete/error`；`status === 'EOM'` 视为不可用。`downloadVoice` 回调 `1002300010`（已下载）按成功处理；下载设 120 秒超时，失败/超时回落为“语音不可用”提示，不阻塞学习。初始化加了并发去重与 120 秒兜底。
+- 首次下载时系统 `hiai` 会弹出确认框「是否下载以下语言包？当前服务需要下载劳拉语音包…」，点「下载」后开始。
+
+真机实测（PLA-AL10 / API 26，无线网络）：
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| 首次进入词汇会话触发 `listVoices` | 返回 person 8：`language=en_US status=GA`（可下载，劳拉女声，约 11 MB） | JSAPP: `DailyTalk TTS voice person 8: language=en_US status=GA` |
+| `downloadVoice` 下载 | 弹出系统确认框，确认后进度 1% → 57% → 完成，状态 `INSTALLED`，约 2 秒 | JSAPP: `DailyTalk voice download progress: 1%..57%`；AI_INNER: `"status":"INSTALLED"` |
+| 首次点击词卡「🔊 美音发音」 | 按钮已可用（蓝色），系统 TTS 实际渲染并播放 | `hiai.tts` 日志：`slient 2frames change to not slient` → `not slient 44frames change to slient` |
+| 强停重启后进入词汇会话 | `listVoices` 直接返回 `status=INSTALLED`，不再下载 | JSAPP: `DailyTalk TTS voice person 8: language=en_US status=INSTALLED` |
+| 重启后点击词卡发音、口语任务「示范播放」 | 均正常发声（示范句约 2.6 秒） | `hiai.tts` 日志 `not slient 44frames` / `not slient 146frames` |
+
+UI：下载期间词卡/口语页提示「正在下载英语语音包，完成后可发音…」，就绪后清空提示并点亮发音按钮；下载失败仍回落“本机英语离线语音不可用”。截图：`artifacts/tts/v1-session-start.jpeg`（系统确认框）、`v2-after-confirm.jpeg`（下载完成、按钮点亮）、`v3-speaking.jpeg`、`v6-speaking-demo.jpeg`。
+
+注意：语音包下载由系统弹窗确认，首次需联网；已安装的语音包属于系统资源，卸载重装应用后仍可直接复用。语音包大小由系统侧决定（本次日志显示约 11 MB），下载失败或取消不影响其它功能。

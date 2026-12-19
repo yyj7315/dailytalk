@@ -4,6 +4,14 @@ import { fileIo } from '@kit.CoreFileKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 
+const TTS_LANGUAGE = 'en-US';
+const TTS_PERSON = 8;
+const TTS_STYLE = 'interaction-broadcast';
+const VOICE_DOWNLOAD_TIMEOUT_MS = 120000;
+const VOICE_ALREADY_DOWNLOADED = 1002300010;
+
+export type TtsInitState = 'downloading' | 'ready' | 'failed';
+
 export class AudioService {
   private engine: textToSpeech.TextToSpeechEngine | null = null;
   private recorder: media.AVRecorder | null = null;
@@ -12,12 +20,32 @@ export class AudioService {
   private fd: number = -1;
   private playbackFd: number = -1;
   private ttsFailure: (() => void) | null = null;
+  private ttsPending: Promise<boolean> | null = null;
 
-  async initTts(onFailure: () => void): Promise<boolean> {
+  async initTts(onFailure: () => void, onState?: (state: TtsInitState) => void): Promise<boolean> {
     this.ttsFailure = onFailure;
-    if (this.engine) return true;
+    if (this.engine) {
+      if (onState) onState('ready');
+      return true;
+    }
+    if (this.ttsPending) return this.ttsPending;
+    this.ttsPending = this.setupTts(onState);
     try {
-      this.engine = await textToSpeech.createEngine({ language: 'en-US', person: 8, online: 1 });
+      return await this.ttsPending;
+    } finally {
+      this.ttsPending = null;
+    }
+  }
+  private async setupTts(onState?: (state: TtsInitState) => void): Promise<boolean> {
+    try {
+      const voiceReady = await this.ensureEnglishVoice(onState);
+      if (!voiceReady) {
+        console.error('DailyTalk offline TTS unavailable: English voice person 8 not installed');
+        if (onState) onState('failed');
+        if (this.ttsFailure) this.ttsFailure();
+        return false;
+      }
+      this.engine = await textToSpeech.createEngine({ language: TTS_LANGUAGE, person: TTS_PERSON, online: 1 });
       this.engine.setListener({
         onStart: () => {}, onComplete: () => {}, onStop: () => {},
         onError: (_id: string, code: number, message: string) => {
@@ -25,12 +53,81 @@ export class AudioService {
           if (this.ttsFailure) this.ttsFailure();
         }
       });
+      if (onState) onState('ready');
       return true;
     } catch (error) {
       console.error('DailyTalk offline TTS unavailable: ' + String(error));
+      if (onState) onState('failed');
       if (this.ttsFailure) this.ttsFailure();
       return false;
     }
+  }
+  private async ensureEnglishVoice(onState?: (state: TtsInitState) => void): Promise<boolean> {
+    const voices = await textToSpeech.listVoices({ requestId: 'dtvoices' + Date.now(), online: 1 });
+    let target: textToSpeech.VoiceInfo | null = null;
+    for (const voice of voices) {
+      const normalized = voice.language.replace('_', '-').toLowerCase();
+      if (voice.person === TTS_PERSON && normalized === 'en-us') {
+        target = voice;
+        break;
+      }
+    }
+    if (!target) {
+      console.error('DailyTalk TTS voice person 8 not in listVoices: ' + JSON.stringify(voices));
+      return false;
+    }
+    console.info(`DailyTalk TTS voice person 8: language=${target.language} status=${target.status}`);
+    if (target.status === 'INSTALLED') return true;
+    if (target.status === 'EOM') {
+      console.error('DailyTalk TTS voice person 8 unavailable (EOM)');
+      return false;
+    }
+    if (onState) onState('downloading');
+    return await this.downloadVoice(target);
+  }
+  private async downloadVoice(voice: textToSpeech.VoiceInfo): Promise<boolean> {
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      let timer: number = -1;
+      const finish = (ok: boolean): void => {
+        if (settled) return;
+        settled = true;
+        if (timer >= 0) clearTimeout(timer);
+        resolve(ok);
+      };
+      timer = setTimeout(() => {
+        console.error('DailyTalk TTS voice download timed out');
+        finish(false);
+      }, VOICE_DOWNLOAD_TIMEOUT_MS);
+      try {
+        textToSpeech.downloadVoice({
+          requestId: 'dtdownload' + Date.now(),
+          language: voice.language,
+          person: voice.person,
+          style: voice.style ? voice.style : TTS_STYLE
+        }, (error: BusinessError, response: textToSpeech.DownloadResponse) => {
+          if (error) {
+            if (error.code === VOICE_ALREADY_DOWNLOADED) {
+              finish(true);
+              return;
+            }
+            console.error(`DailyTalk voice download request failed ${error.code}: ${error.message}`);
+            finish(false);
+            return;
+          }
+          response.on('start', (message: string) => { console.info('DailyTalk voice download start: ' + message); });
+          response.on('progress', (progress: string) => { console.info('DailyTalk voice download progress: ' + progress); });
+          response.on('complete', (_info: textToSpeech.VoiceInfo) => { finish(true); });
+          response.on('error', (err: BusinessError) => {
+            console.error(`DailyTalk voice download error ${err.code}: ${err.message}`);
+            finish(false);
+          });
+        });
+      } catch (error) {
+        console.error('DailyTalk downloadVoice threw: ' + String(error));
+        finish(false);
+      }
+    });
   }
   speak(text: string): boolean {
     if (!this.engine) return false;

@@ -4,7 +4,9 @@ import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary
   levelFromVocabulary, makeQuiz, finalLevel, dailyNewWords } from '../service/placement';
 import { WordProgress, Grade } from '../service/srs';
 import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate } from '../service/plan';
-import { AudioService } from '../service/AudioService';
+import { AudioService, TtsInitState } from '../service/AudioService';
+
+const VOICE_DOWNLOADING_TIP = '正在下载英语语音包，完成后可发音…';
 
 @Entry
 @Component
@@ -203,8 +205,11 @@ struct Index {
     this.phase = this.session.length ? 'wordSession' : 'wordEnd';
     this.ttsReady = await this.audio.initTts(() => {
       this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+    }, (state: TtsInitState) => {
+      if (state === 'downloading') this.audioMessage = VOICE_DOWNLOADING_TIP;
+      else if (state === 'ready' && this.audioMessage === VOICE_DOWNLOADING_TIP) this.audioMessage = '';
     });
-    if (!this.ttsReady) this.audioMessage = '本机英语离线语音不可用';
+    if (!this.ttsReady && this.audioMessage !== VOICE_DOWNLOADING_TIP) this.audioMessage = '本机英语离线语音不可用';
   }
   private async gradeSession(grade: Grade): Promise<void> {
     try {
@@ -230,8 +235,12 @@ struct Index {
     this.audioMessage = ''; this.linkMessage = ''; this.phase = 'taskDetail';
     if (task.skill === 'speaking') this.audio.initTts(() => {
       this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+    }, (state: TtsInitState) => {
+      if (state === 'downloading') this.audioMessage = VOICE_DOWNLOADING_TIP;
+      else if (state === 'ready' && this.audioMessage === VOICE_DOWNLOADING_TIP) this.audioMessage = '';
     }).then((ready: boolean) => {
-      this.ttsReady = ready; if (!ready) this.audioMessage = '本机英语离线语音不可用';
+      this.ttsReady = ready;
+      if (!ready) this.audioMessage = '本机英语离线语音不可用';
     });
   }
   private chosenResource(): ResourceRecord | null {
