@@ -4,7 +4,7 @@
 
 ## 功能状态
 
-M1 实现了首次引导、15/25/35 分钟目标、离线 5,000 词定级（60 词认识度 + 至多 15 词词义抽查）、可选 EF SET 外部结果覆盖、结果持久化、重新定级与今日/资源/进度/我的四个底部 Tab。今日任务和进度页仍是 M1 骨架，完整学习闭环属后续里程碑。验收记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
+M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M2 开发侧验证见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；月测、热力图与清空数据仍属于 M3。M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
 
 ## 词表构建
 
@@ -21,8 +21,9 @@ M1 实现了首次引导、15/25/35 分钟目标、离线 5,000 词定级（60 �
 ```powershell
 ..\.harmony-cli\bin\hvigorw.bat assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 node --experimental-strip-types --test entry/src/test/placement.test.mjs
+node --experimental-strip-types --test entry/src/test/srs.test.mjs entry/src/test/plan.test.mjs
 ```
 
 调试签名配置位于本机 `build-profile.json5` 的 `signingConfigs`，该文件已在此工作区标记 `skip-worktree`。克隆后须在本机重新配置签名，绝不提交口令、证书、Profile、token 或私有签名配置。
 
-本应用 M1 不申请麦克风权限，不接 AI、WebView、后端、统计、广告或支付 SDK。学习进度仅存本机；卸载应用会删除本地数据。
+M2 仅新增 `ohos.permission.MICROPHONE`：进入口语任务后，主动点击录音时才请求；拒绝后可直接自评打卡。m4a 录音保存在应用沙箱，不上传。应用不接 AI、WebView、后端、统计、广告或支付 SDK。学习进度仅存本机；卸载应用会删除本地数据。

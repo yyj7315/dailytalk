@@ -1,6 +1,7 @@
 {
   "string": [
     { "name": "module_desc", "value": "日常英语主模块" },
-    { "name": "ability_desc", "value": "日常英语" }
+    { "name": "ability_desc", "value": "日常英语" },
+    { "name": "microphone_reason", "value": "仅用于口语练习录音，录音只保存在本机" }
   ]
 }
