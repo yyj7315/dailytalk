@@ -2,6 +2,8 @@ import { common } from '@kit.AbilityKit';
 import { relationalStore, preferences } from '@kit.ArkData';
 import { util } from '@kit.ArkTS';
 import { Level, PlacementWord, dailyNewWords } from '../service/placement';
+import { WordProgress, Grade, reviewWord } from '../service/srs';
+import { PlanLog, localDate } from '../service/plan';
 
 export interface WordRecord extends PlacementWord {
   phonetic: string;
@@ -19,6 +21,9 @@ export interface ResourceRecord {
   provider: string;
   url: string;
   skill: string;
+  levels: string[];
+  minutes: number;
+  steps: string[];
   role: string;
   reachability: string;
 }
@@ -49,6 +54,7 @@ const CREATE_SQL: string[] = [
   'CREATE TABLE IF NOT EXISTS study_log (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, skill TEXT NOT NULL, resourceId TEXT, itemId TEXT, plannedMinutes INTEGER, ratingType TEXT, ratingValue TEXT, note TEXT, completedAt INTEGER)',
   'CREATE TABLE IF NOT EXISTS assessments (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, startedAt INTEGER NOT NULL, finishedAt INTEGER NOT NULL, levelBefore TEXT, levelSuggested TEXT NOT NULL, vocabScore INTEGER NOT NULL, selfScoresJson TEXT, reportJson TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS bookmarks (resourceId TEXT PRIMARY KEY, createdAt INTEGER NOT NULL)'
+  ,'CREATE TABLE IF NOT EXISTS link_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, resourceId TEXT NOT NULL, reportedAt INTEGER NOT NULL)'
 ];
 
 export class DailyRepository {
@@ -134,5 +140,82 @@ export class DailyRepository {
     await this.prefs.put('startDate', this.settings.startDate);
     await this.prefs.put('nextMonthlyTestAt', this.settings.nextMonthlyTestAt);
     await this.prefs.flush();
+  }
+
+  async getProgress(): Promise<Record<string, WordProgress>> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT wordId,status,stage,ease,dueAt,reviewCount,lapseCount,firstLearnedAt FROM word_progress');
+    const map: Record<string, WordProgress> = {};
+    while (result.goToNextRow()) {
+      const id = result.getLong(result.getColumnIndex('wordId'));
+      const word = this.words.find((item) => item.rank === id);
+      if (!word) continue;
+      map[word.word] = {
+        status: result.getString(result.getColumnIndex('status')),
+        stage: result.getLong(result.getColumnIndex('stage')),
+        ease: result.getDouble(result.getColumnIndex('ease')),
+        dueAt: result.getLong(result.getColumnIndex('dueAt')),
+        reviewCount: result.getLong(result.getColumnIndex('reviewCount')),
+        lapseCount: result.getLong(result.getColumnIndex('lapseCount')),
+        firstLearnedAt: result.getLong(result.getColumnIndex('firstLearnedAt'))
+      };
+    }
+    result.close();
+    return map;
+  }
+
+  async getLogs(): Promise<PlanLog[]> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT date,skill,resourceId,completedAt,ratingType,ratingValue FROM study_log ORDER BY completedAt');
+    const logs: PlanLog[] = [];
+    while (result.goToNextRow()) logs.push({
+      date: result.getString(result.getColumnIndex('date')),
+      skill: result.getString(result.getColumnIndex('skill')),
+      resourceId: result.getString(result.getColumnIndex('resourceId')),
+      completedAt: result.getLong(result.getColumnIndex('completedAt')),
+      ratingType: result.getString(result.getColumnIndex('ratingType')),
+      ratingValue: result.getString(result.getColumnIndex('ratingValue'))
+    });
+    result.close();
+    return logs;
+  }
+
+  async getLogsOn(date: string): Promise<PlanLog[]> {
+    return (await this.getLogs()).filter((item) => item.date === date);
+  }
+
+  async review(word: WordRecord, grade: Grade, old: WordProgress | null, now: number): Promise<WordProgress> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const next = reviewWord(old, grade, now);
+    await this.store.executeSql('INSERT OR REPLACE INTO word_progress (wordId,status,stage,ease,dueAt,lastReviewedAt,reviewCount,lapseCount,firstLearnedAt) VALUES (?,?,?,?,?,?,?,?,?)',
+      [word.rank, next.status, next.stage, next.ease, next.dueAt, now, next.reviewCount,
+        next.lapseCount, next.firstLearnedAt]);
+    await this.log('vocab', '', String(word.rank), 0, 'grade', grade, '', now);
+    return next;
+  }
+
+  async log(skill: string, resourceId: string, itemId: string, plannedMinutes: number,
+    ratingType: string, ratingValue: string, note: string, now: number = Date.now()): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    await this.store.executeSql('INSERT INTO study_log (date,skill,resourceId,itemId,plannedMinutes,ratingType,ratingValue,note,completedAt) VALUES (?,?,?,?,?,?,?,?,?)',
+      [localDate(now), skill, resourceId, itemId, plannedMinutes, ratingType, ratingValue, note, now]);
+  }
+
+  async getBookmarks(): Promise<string[]> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT resourceId FROM bookmarks');
+    const values: string[] = [];
+    while (result.goToNextRow()) values.push(result.getString(result.getColumnIndex('resourceId')));
+    result.close();
+    return values;
+  }
+  async setBookmark(id: string, saved: boolean): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    if (saved) await this.store.executeSql('INSERT OR IGNORE INTO bookmarks (resourceId,createdAt) VALUES (?,?)', [id, Date.now()]);
+    else await this.store.executeSql('DELETE FROM bookmarks WHERE resourceId=?', [id]);
+  }
+  async reportLink(id: string): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    await this.store.executeSql('INSERT INTO link_reports (resourceId,reportedAt) VALUES (?,?)', [id, Date.now()]);
   }
 }

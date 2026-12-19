@@ -1,7 +1,10 @@
 import { common } from '@kit.AbilityKit';
-import { DailyRepository, PlacementReport, ResourceRecord } from '../data/DailyRepository';
+import { DailyRepository, PlacementReport, ResourceRecord, WordRecord } from '../data/DailyRepository';
 import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary,
   levelFromVocabulary, makeQuiz, finalLevel, dailyNewWords } from '../service/placement';
+import { WordProgress, Grade } from '../service/srs';
+import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate } from '../service/plan';
+import { AudioService } from '../service/AudioService';
 
 @Entry
 @Component
@@ -24,9 +27,49 @@ struct Index {
   @State chosenExternal: string = '';
   @State startedAt: number = 0;
   @State resources: ResourceRecord[] = [];
+  @State todayTasks: PlanTask[] = [];
+  @State todayQueue: WordRecord[] = [];
+  @State dueCount: number = 0;
+  @State freshCount: number = 0;
+  @State todayLearned: number = 0;
+  @State vocabDone: boolean = false;
+  @State completedCount: number = 0;
+  @State streak: number = 0;
+  @State session: WordRecord[] = [];
+  @State sessionIndex: number = 0;
+  @State meaningShown: boolean = false;
+  @State knownCount: number = 0;
+  @State fuzzyCount: number = 0;
+  @State forgotCount: number = 0;
+  @State sessionFresh: number = 0;
+  @State ttsReady: boolean = false;
+  @State task: PlanTask = { skill: '', title: '', minutes: 0, resource: null,
+    alternatives: [], completed: false, ratingValue: '' };
+  @State chosenResourceId: string = '';
+  @State rating: string = '';
+  @State unknownCount: number = 0;
+  @State fluency: number = 3;
+  @State intelligibility: number = 3;
+  @State isRecording: boolean = false;
+  @State hasRecording: boolean = false;
+  @State micDenied: boolean = false;
+  @State audioMessage: string = '';
+  @State linkMessage: string = '';
+  @State skillFilter: string = 'all';
+  @State levelFilter: string = 'all';
+  @State resourceSearch: string = '';
+  @State bookmarks: string[] = [];
+  private progressMap: Record<string, WordProgress> = {};
+  private allLogs: PlanLog[] = [];
+  private audio: AudioService = new AudioService();
   private tabs: string[] = ['今日', '资源', '进度', '我的'];
 
   aboutToAppear(): void { this.load(); }
+  onPageHide(): void {
+    if (this.isRecording) this.audio.stop().then(() => {
+      this.isRecording = false; this.hasRecording = true;
+    }).catch((error: Error) => { console.error('Stop background recording failed: ' + String(error)); });
+  }
 
   private async load(): Promise<void> {
     try {
@@ -36,6 +79,7 @@ struct Index {
       this.dailyMinutes = settings.dailyMinutes;
       this.currentLevel = settings.level;
       this.resources = this.repo.getResources();
+      if (settings.level) await this.refreshToday();
       this.phase = settings.level ? 'home' : 'welcome';
     } catch (error) {
       this.errorText = String(error);
@@ -93,6 +137,7 @@ struct Index {
       const level = this.resultLevel();
       await this.repo.savePlacement(report, level);
       this.currentLevel = level;
+      await this.refreshToday();
       this.selectedTab = 0;
       this.phase = 'home';
     } catch (error) {
@@ -101,11 +146,12 @@ struct Index {
     }
   }
 
-  private async openUrl(url: string): Promise<void> {
+  private async openUrl(url: string): Promise<boolean> {
     try {
       await (getContext(this) as common.UIAbilityContext).openLink(url,
         { appLinkingOnly: false });
-    } catch (error) { console.error('Open link failed: ' + String(error)); }
+      return true;
+    } catch (error) { console.error('Open link failed: ' + String(error)); return false; }
   }
 
   private openPlacement(id: string): void {
@@ -114,12 +160,400 @@ struct Index {
     if (links.length) this.openUrl(links[0].url);
   }
 
+  private async refreshToday(): Promise<void> {
+    this.progressMap = await this.repo.getProgress();
+    this.allLogs = await this.repo.getLogs();
+    this.bookmarks = await this.repo.getBookmarks();
+    const settings = this.repo.getSettings();
+    const date = localDate(Date.now());
+    const learnedNewToday = Object.keys(this.progressMap).filter((word: string) =>
+      localDate(this.progressMap[word].firstLearnedAt) === date).length;
+    const remainingNew = Math.max(0,
+      (settings.newWordsPerDay || dailyNewWords(settings.level as Level)) - learnedNewToday);
+    const plan = buildTodayPlan(Date.now(), settings.level as Level, settings.dailyMinutes,
+      this.repo.getWords(), this.progressMap, this.allLogs, this.resources as PlanResource[],
+      remainingNew);
+    this.todayTasks = plan.tasks;
+    this.todayQueue = plan.vocab.queue as WordRecord[];
+    this.dueCount = plan.vocab.due.length;
+    this.freshCount = plan.vocab.fresh.length;
+    this.todayLearned = plan.vocab.learned;
+    this.vocabDone = plan.vocab.completed;
+    this.completedCount = plan.completedCount;
+    this.streak = this.calculateStreak();
+  }
+
+  private calculateStreak(): number {
+    const dates = new Set(this.allLogs.map((log) => log.date));
+    const date = new Date();
+    if (!dates.has(localDate(date.getTime()))) date.setDate(date.getDate() - 1);
+    let count = 0;
+    while (dates.has(localDate(date.getTime()))) {
+      count++; date.setDate(date.getDate() - 1);
+    }
+    return count;
+  }
+
+  private async beginSession(): Promise<void> {
+    this.session = this.todayQueue;
+    this.sessionFresh = this.freshCount;
+    this.sessionIndex = 0;
+    this.meaningShown = false;
+    this.knownCount = 0; this.fuzzyCount = 0; this.forgotCount = 0;
+    this.phase = this.session.length ? 'wordSession' : 'wordEnd';
+    this.ttsReady = await this.audio.initTts(() => {
+      this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+    });
+    if (!this.ttsReady) this.audioMessage = '本机英语离线语音不可用';
+  }
+  private async gradeSession(grade: Grade): Promise<void> {
+    try {
+      const word = this.session[this.sessionIndex];
+      this.progressMap[word.word] = await this.repo.review(word, grade,
+        this.progressMap[word.word] || null, Date.now());
+      if (grade === 'known') this.knownCount++;
+      else if (grade === 'fuzzy') this.fuzzyCount++;
+      else this.forgotCount++;
+      if (this.sessionIndex + 1 < this.session.length) {
+        this.sessionIndex++; this.meaningShown = false;
+      } else {
+        await this.repo.log('vocab_done', '', '', Math.max(3, Math.round(this.dailyMinutes * 0.3)),
+          'summary', JSON.stringify({ known: this.knownCount, fuzzy: this.fuzzyCount,
+            forgot: this.forgotCount }), '', Date.now());
+        await this.refreshToday(); this.phase = 'wordEnd';
+      }
+    } catch (error) { this.audioMessage = '保存词卡失败：' + String(error); }
+  }
+  private openTask(task: PlanTask): void {
+    this.task = task; this.chosenResourceId = task.resource ? task.resource.id : '';
+    this.rating = ''; this.unknownCount = 0; this.fluency = 3; this.intelligibility = 3;
+    this.audioMessage = ''; this.linkMessage = ''; this.phase = 'taskDetail';
+    if (task.skill === 'speaking') this.audio.initTts(() => {
+      this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+    }).then((ready: boolean) => {
+      this.ttsReady = ready; if (!ready) this.audioMessage = '本机英语离线语音不可用';
+    });
+  }
+  private chosenResource(): ResourceRecord | null {
+    return this.resources.find((item) => item.id === this.chosenResourceId) || null;
+  }
+  private async openLearningLink(url: string): Promise<void> {
+    if (this.isRecording) {
+      await this.audio.stop(); this.isRecording = false; this.hasRecording = true;
+    }
+    const opened = await this.openUrl(url);
+    this.linkMessage = opened ? '已跳转，学完回来打卡' : '打开失败，请尝试备选资源';
+  }
+  private async submitTask(): Promise<void> {
+    try {
+      let value = this.rating;
+      let note = '';
+      if (this.task.skill === 'reading') note = '生词数：' + this.unknownCount;
+      if (this.task.skill === 'speaking') value = JSON.stringify({ fluency: this.fluency,
+        intelligibility: this.intelligibility });
+      await this.repo.log(this.task.skill, this.chosenResourceId, '', this.task.minutes,
+        this.task.skill === 'speaking' ? 'selfStars' : 'self', value, note);
+      if (this.isRecording) { await this.audio.stop(); this.isRecording = false; this.hasRecording = true; }
+      await this.audio.deleteRecording(); this.hasRecording = false;
+      await this.refreshToday(); this.phase = 'home'; this.selectedTab = 0;
+    } catch (error) { this.audioMessage = '保存打卡失败：' + String(error); }
+  }
+  private async recordAction(): Promise<void> {
+    try {
+      if (this.isRecording) {
+        await this.audio.stop(); this.isRecording = false; this.hasRecording = true;
+        this.audioMessage = '录音已保存在本机，可回放或重录';
+      } else {
+        if (this.micDenied) { this.audioMessage = '麦克风未授权，可跳过录音直接自评'; return; }
+        const allowed = await this.audio.requestMicrophone(getContext(this) as common.UIAbilityContext);
+        if (!allowed) { this.micDenied = true; this.audioMessage = '麦克风未授权，可跳过录音直接自评'; return; }
+        await this.audio.start(getContext(this) as common.UIAbilityContext);
+        this.isRecording = true; this.hasRecording = false; this.audioMessage = '正在录音';
+      }
+    } catch (error) { this.isRecording = false; this.audioMessage = '录音失败：' + String(error); }
+  }
+  private filteredResources(): ResourceRecord[] {
+    const query = this.resourceSearch.toLowerCase();
+    return this.resources.filter((item) =>
+      (this.skillFilter === 'all' || item.skill === this.skillFilter) &&
+      (this.levelFilter === 'all' || item.levels.includes(this.levelFilter)) &&
+      (!query || item.title.toLowerCase().includes(query) || item.provider.toLowerCase().includes(query)));
+  }
+  private reachLabel(value: string): string {
+    if (value === 'reachable') return '可正常打开';
+    if (value === 'blocked') return '当前网络打不开';
+    if (value === 'challenge') return '可能需人机验证';
+    return '国内网络待实测';
+  }
+  private roleLabel(value: string): string {
+    return value === 'primary' ? '主链接' : value === 'backup' ? '备选' : '工具';
+  }
+  private async toggleBookmark(id: string): Promise<void> {
+    const saved = !this.bookmarks.includes(id);
+    await this.repo.setBookmark(id, saved);
+    this.bookmarks = await this.repo.getBookmarks();
+  }
+  private async markBroken(id: string): Promise<void> {
+    await this.repo.reportLink(id); this.linkMessage = '已在本机记录“打不开”';
+  }
+  private speechTitle(): string {
+    const choices: string[] = this.currentLevel === 'A1' ? ['打招呼', '自我介绍', '点咖啡'] :
+      this.currentLevel === 'A2' ? ['问路', '购物', '点餐'] :
+        this.currentLevel === 'B1' ? ['电话预约', '看医生', '表达意见'] :
+          ['日常闲聊', '处理投诉', '面试寒暄'];
+    return choices[new Date().getDate() % 3];
+  }
+  private speechSentences(): string[] {
+    const choices: string[][] = this.currentLevel === 'A1' ?
+      [['Hello, how are you?', 'Nice to meet you.'],
+        ['My name is Alex.', 'I live in this city.'],
+        ['Could I have a coffee, please?', 'Thank you.']] : this.currentLevel === 'A2' ?
+      [['How can I get to the station?', 'Is it far from here?'],
+        ['How much does this cost?', 'Do you have another size?'],
+        ['I would like to order lunch.', 'Could I see the menu?']] : this.currentLevel === 'B1' ?
+      [['I would like to make an appointment.', 'Is Tuesday available?'],
+        ['I have had a headache since yesterday.', 'What should I do?'],
+        ['In my opinion, this is helpful.', 'What do you think?']] :
+      [['How has your week been?', 'What have you been working on?'],
+        ['I would like to explain the issue.', 'Could we find a solution?'],
+        ['It is a pleasure to meet you.', 'I would be happy to discuss my experience.']];
+    return choices[new Date().getDate() % 3];
+  }
+  private taskSteps(): string[] {
+    const resource = this.chosenResource();
+    if (resource && resource.steps.length) return resource.steps;
+    if (this.task.skill === 'listening') return ['盲听抓大意', '看文本再听', '跟读 3 句'];
+    if (this.task.skill === 'reading') return ['通读抓大意', '圈 3 个生词', '回看问题或文本'];
+    return ['听目标句示范', '跟读并录音回放', '自评流畅度与可理解度'];
+  }
+
   @Builder
   private heading(title: string, detail: string) {
     Column({ space: 8 }) {
       Text(title).fontSize(30).fontWeight(FontWeight.Bold).fontColor('#18364A')
       Text(detail).fontSize(16).fontColor('#617483')
     }.width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  private wordSessionView() {
+    Column({ space: 14 }) {
+      Text('词汇学习').fontSize(30).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      Text((this.sessionIndex + 1) + ' / ' + this.session.length).fontSize(18)
+      Progress({ value: this.sessionIndex + 1, total: this.session.length }).color('#176381')
+      Blank()
+      Text(this.session[this.sessionIndex].word).fontSize(40).fontWeight(FontWeight.Bold)
+      Text(this.session[this.sessionIndex].phonetic).fontSize(19).fontColor('#617483')
+      Button('🔊 美音发音').enabled(this.ttsReady).onClick(() => {
+        if (!this.audio.speak(this.session[this.sessionIndex].word)) {
+          this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用';
+        }
+      })
+      if (this.audioMessage) Text(this.audioMessage).fontSize(14).fontColor('#A45B3D')
+      Row({ space: 8 }) {
+        Button('剑桥词典 ↗').layoutWeight(1).onClick(() => {
+          const link = this.resources.find((item) => item.id === 'dictionary-cambridge');
+          if (link) this.openLearningLink(link.url + 'dictionary/english/' + this.session[this.sessionIndex].word);
+        })
+        Button('YouGlish ↗').layoutWeight(1).onClick(() => {
+          const link = this.resources.find((item) => item.id === 'dictionary-youglish');
+          if (link) this.openLearningLink(link.url + 'pronounce/' + this.session[this.sessionIndex].word + '/english');
+        })
+      }
+      if (this.meaningShown) {
+        Text(this.session[this.sessionIndex].pos + '  ' + this.session[this.sessionIndex].translation)
+          .fontSize(20).fontColor('#18364A').margin({ top: 14 })
+        Row({ space: 8 }) {
+          Button('忘记').layoutWeight(1).onClick(() => { this.gradeSession('forgot'); })
+          Button('模糊').layoutWeight(1).onClick(() => { this.gradeSession('fuzzy'); })
+          Button('认识').layoutWeight(1).backgroundColor('#176381')
+            .onClick(() => { this.gradeSession('known'); })
+        }.margin({ top: 12 })
+      } else {
+        Button('显示释义').width('100%').height(55).backgroundColor('#176381')
+          .onClick(() => { this.meaningShown = true; })
+      }
+      Blank()
+      Button('返回今日').onClick(() => { this.phase = 'home'; this.refreshToday(); })
+    }.padding(24).width('100%').height('100%')
+  }
+
+  @Builder
+  private wordEndView() {
+    Column({ space: 20 }) {
+      this.heading('本次词汇完成', '已保存到本机')
+      Text('认识 ' + this.knownCount + ' · 模糊 ' + this.fuzzyCount + ' · 忘记 ' + this.forgotCount)
+        .fontSize(22).margin({ top: 32 })
+      Text('新学 ' + this.sessionFresh + ' 个词').fontSize(18)
+      Button('返回今日').height(54).width('100%').backgroundColor('#176381')
+        .onClick(() => { this.phase = 'home'; this.selectedTab = 0; })
+    }.padding(26).width('100%').height('100%')
+  }
+
+  @Builder
+  private taskDetailView() {
+    Scroll() {
+      Column({ space: 15 }) {
+        this.heading(this.task.title + '任务', '预计 ' + this.task.minutes + ' 分钟')
+        if (this.task.skill === 'speaking') {
+          Text('今日情景：' + this.speechTitle()).fontSize(21).fontWeight(FontWeight.Bold)
+          Text('以下是应用内置练习示例句。').fontSize(14).fontColor('#617483')
+          ForEach(this.speechSentences(), (line: string) => {
+            Text(line).fontSize(18).fontColor('#18364A')
+            Button('🔊 示范播放').enabled(this.ttsReady).onClick(() => {
+              if (!this.audio.speak(line)) { this.ttsReady = false; this.audioMessage = '本机英语离线语音不可用'; }
+            })
+          })
+        }
+        Text('学习步骤').fontSize(20).fontWeight(FontWeight.Bold).margin({ top: 10 })
+        ForEach(this.taskSteps(), (step: string, index: number) => {
+          Text((index + 1) + '. ' + step).fontSize(16).lineHeight(25)
+        })
+        if (this.chosenResource()) {
+          Text('今日资源：' + this.chosenResource()!.title + ' · ' + this.chosenResource()!.provider)
+            .fontSize(16).margin({ top: 12 })
+          Button('打开学习内容 ↗').width('100%').height(55).backgroundColor('#176381')
+            .onClick(() => { this.openLearningLink(this.chosenResource()!.url); })
+        }
+        if (this.linkMessage) Text(this.linkMessage).fontSize(14).fontColor('#176381')
+        Text('同级备选').fontSize(18).fontWeight(FontWeight.Bold).margin({ top: 10 })
+        ForEach(this.task.alternatives, (item: PlanResource) => {
+          Button(item.title + ' · ' + this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability))
+            .width('100%').fontSize(13).onClick(() => {
+              this.chosenResourceId = item.id; this.linkMessage = '已切换资源，可点击上方主按钮';
+            })
+        }, (item: PlanResource) => item.id)
+        if (this.task.skill === 'speaking') {
+          Text('录音仅保存在本机').fontSize(14).fontColor('#617483').margin({ top: 15 })
+          Button(this.isRecording ? '停止录音' : '开始录音 / 重录').width('100%')
+            .onClick(() => { this.recordAction(); })
+          if (this.hasRecording) {
+            Button('回放录音').onClick(async () => {
+              if (!await this.audio.play()) this.audioMessage = '回放失败';
+            })
+            Button('删除本次录音').onClick(async () => {
+              await this.audio.deleteRecording(); this.hasRecording = false; this.audioMessage = '录音已删除';
+            })
+          }
+          Text('流畅度 ' + this.fluency + ' / 5').fontSize(17)
+          Row({ space: 5 }) {
+            ForEach([1, 2, 3, 4, 5], (star: number) => {
+              Button(star <= this.fluency ? '★' : '☆').layoutWeight(1).fontSize(22)
+                .onClick(() => { this.fluency = star; })
+            })
+          }
+          Text('可理解度 ' + this.intelligibility + ' / 5').fontSize(17)
+          Row({ space: 5 }) {
+            ForEach([1, 2, 3, 4, 5], (star: number) => {
+              Button(star <= this.intelligibility ? '★' : '☆').layoutWeight(1).fontSize(22)
+                .onClick(() => { this.intelligibility = star; })
+            })
+          }
+        } else {
+          if (this.task.skill === 'reading') {
+            Text('生词数：' + this.unknownCount).fontSize(18)
+            Row({ space: 16 }) {
+              Button('－').onClick(() => { this.unknownCount = Math.max(0, this.unknownCount - 1); })
+              Button('＋').onClick(() => { this.unknownCount = Math.min(20, this.unknownCount + 1); })
+            }
+          }
+          Text('学习自评').fontSize(18).fontWeight(FontWeight.Bold)
+          ForEach(this.task.skill === 'listening' ? ['听懂 <30%', '听懂 30–70%', '听懂 >70%'] :
+            ['理解 <50%', '理解 50–80%', '理解 >80%'], (value: string) => {
+            Button(value).width('100%').backgroundColor(this.rating === value ? '#176381' : '#E8F4F7')
+              .fontColor(this.rating === value ? '#FFFFFF' : '#18364A')
+              .onClick(() => { this.rating = value; })
+          })
+        }
+        if (this.audioMessage) Text(this.audioMessage).fontSize(14).fontColor('#A45B3D')
+        Button('提交打卡').width('100%').height(55).backgroundColor('#176381')
+          .enabled(this.task.skill === 'speaking' || this.rating.length > 0)
+          .onClick(() => { this.submitTask(); })
+        Button('返回今日').width('100%').onClick(async () => {
+          if (this.isRecording) { await this.audio.stop(); this.isRecording = false; this.hasRecording = true; }
+          this.phase = 'home'; this.refreshToday();
+        })
+      }.padding(24).width('100%').alignItems(HorizontalAlign.Start)
+    }.width('100%').height('100%')
+  }
+
+  @Builder
+  private todayView() {
+    this.heading('今日', '当前级别 ' + this.currentLevel + ' · 每日 ' + this.dailyMinutes + ' 分钟')
+    Row({ space: 20 }) {
+      Progress({ value: this.completedCount, total: 4, type: ProgressType.Ring })
+        .width(88).height(88).color('#176381')
+      Column({ space: 5 }) {
+        Text(this.completedCount + ' / 4 已完成').fontSize(21).fontWeight(FontWeight.Bold)
+        Text('连续学习 ' + this.streak + ' 天').fontSize(16).fontColor('#617483')
+      }
+    }.margin({ top: 16, bottom: 10 })
+    if (this.completedCount === 4) Text('今日达标 ✓').fontSize(22).fontColor('#176381')
+    Column({ space: 8 }) {
+      Text('词汇 · ' + (this.vocabDone ? '已完成' : '未完成')).fontSize(21).fontWeight(FontWeight.Bold)
+      Text('到期复习 ' + this.dueCount + ' · 新词 ' + this.freshCount + ' · 预计 ' +
+        Math.max(3, Math.round(this.dailyMinutes * 0.3)) + ' 分钟').fontSize(16)
+      if (this.vocabDone) Text('今天已学 ' + this.todayLearned + ' 词').fontSize(15).fontColor('#176381')
+      Button(this.vocabDone ? '今日词汇已完成' : '开始学习').width('100%').enabled(!this.vocabDone)
+        .onClick(() => { this.beginSession(); })
+    }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+    ForEach(this.todayTasks, (item: PlanTask) => {
+      Column({ space: 8 }) {
+        Text(item.title + ' · ' + (item.completed ? '已完成' : '未完成'))
+          .fontSize(21).fontWeight(FontWeight.Bold)
+        if (item.resource) Text(item.resource.title + ' · ' + item.resource.provider)
+          .fontSize(16).lineHeight(24)
+        Text('预计 ' + item.minutes + ' 分钟' + (item.completed ? ' · 自评 ' + item.ratingValue : ''))
+          .fontSize(15).fontColor('#617483')
+        Text('同级备选 ' + item.alternatives.length + ' 条').fontSize(14).fontColor('#617483')
+        Button('查看任务 / 切换资源').width('100%').onClick(() => { this.openTask(item); })
+      }.padding(16).width('100%').alignItems(HorizontalAlign.Start)
+        .backgroundColor('#F2F7F8').borderRadius(12)
+    }, (item: PlanTask) => item.skill)
+    Text('本地词库 ' + this.loadedCount + ' 词').fontSize(14).fontColor('#617483')
+  }
+
+  @Builder
+  private resourceView() {
+    this.heading('资源库', '内容位于第三方网站，版权归原站')
+    TextInput({ placeholder: '搜索标题或来源', text: this.resourceSearch })
+      .onChange((value: string) => { this.resourceSearch = value; })
+    Row({ space: 5 }) {
+      ForEach(['all', 'listening', 'reading', 'speaking', 'dictionary', 'placement'],
+        (skill: string) => {
+          Button(skill === 'all' ? '全部' : skill === 'listening' ? '听' : skill === 'reading' ? '读' :
+            skill === 'speaking' ? '说' : skill === 'dictionary' ? '查词' : '定级')
+            .fontSize(13).layoutWeight(1)
+            .backgroundColor(this.skillFilter === skill ? '#176381' : '#E8F4F7')
+            .fontColor(this.skillFilter === skill ? '#FFFFFF' : '#18364A')
+            .onClick(() => { this.skillFilter = skill; })
+        })
+    }
+    Row({ space: 5 }) {
+      ForEach(['all', 'A1', 'A2', 'B1', 'B2'], (level: string) => {
+        Button(level === 'all' ? '全部' : level).layoutWeight(1).fontSize(13)
+          .backgroundColor(this.levelFilter === level ? '#176381' : '#E8F4F7')
+          .fontColor(this.levelFilter === level ? '#FFFFFF' : '#18364A')
+          .onClick(() => { this.levelFilter = level; })
+      })
+    }
+    if (this.linkMessage) Text(this.linkMessage).fontSize(14).fontColor('#176381')
+    ForEach(this.filteredResources(), (item: ResourceRecord) => {
+      Column({ space: 7 }) {
+        Text(item.title).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#18364A')
+        Text(item.provider + ' · ' + item.levels.join('/') + ' · ' +
+          this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability))
+          .fontSize(13).fontColor('#617483')
+        Row({ space: 8 }) {
+          Button('打开 ↗').layoutWeight(1).onClick(() => { this.openLearningLink(item.url); })
+          Button(this.bookmarks.includes(item.id) ? '★ 已收藏' : '☆ 收藏').layoutWeight(1)
+            .onClick(() => { this.toggleBookmark(item.id); })
+          Button('打不开？').layoutWeight(1).onClick(() => { this.markBroken(item.id); })
+        }
+      }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+        .backgroundColor('#F2F7F8').borderRadius(12)
+    }, (item: ResourceRecord) => item.id)
   }
 
   build() {
@@ -229,11 +663,19 @@ struct Index {
               .onClick(() => { this.saveResult(); })
           }.padding(26).width('100%').alignItems(HorizontalAlign.Start)
         }.layoutWeight(1)
+      } else if (this.phase === 'wordSession') {
+        this.wordSessionView()
+      } else if (this.phase === 'wordEnd') {
+        this.wordEndView()
+      } else if (this.phase === 'taskDetail') {
+        this.taskDetailView()
       } else if (this.phase === 'about') {
         Scroll() {
           Column({ space: 18 }) {
             this.heading('关于与来源', '日常英语 · DailyTalk')
             Text('纯本地学习辅助工具。进度保存在本机，不需账号，不上传个人数据。')
+              .fontSize(16).lineHeight(26)
+            Text('麦克风仅在主动开始口语录音时请求；录音保存在应用本机目录，可在口语任务页删除，拒绝权限仍可自评打卡。')
               .fontSize(16).lineHeight(26)
             Text('NGSL 1.2、NGSL-Spoken、NGSL-GR：Browne & Culligan，CC BY-SA 4.0。')
               .fontSize(16).lineHeight(26)
@@ -255,30 +697,13 @@ struct Index {
           Scroll() {
             Column({ space: 16 }) {
               if (this.selectedTab === 0) {
-                this.heading('今日', '你的学习起点')
-                Text('当前级别  ' + this.currentLevel).fontSize(24)
-                  .fontWeight(FontWeight.Bold).fontColor('#176381')
-                Text('每日时长  ' + this.dailyMinutes + ' 分钟').fontSize(18)
-                Text('今日计划  ' + dailyNewWords(this.currentLevel as Level) +
-                  ' 个新词 · 听力 · 口语 · 阅读').fontSize(17).lineHeight(27)
-                Text('本地词库  ' + this.loadedCount + ' 词').fontSize(15).fontColor('#617483')
-                Text('M1 骨架已就绪。每日任务将在下一阶段开放。')
-                  .fontSize(16).fontColor('#617483').margin({ top: 24 })
+                this.todayView()
               } else if (this.selectedTab === 1) {
-                this.heading('资源', '第三方内容在系统浏览器打开')
-                ForEach(this.resources, (item: ResourceRecord) => {
-                  Column({ space: 5 }) {
-                    Text(item.title).fontSize(17).fontColor('#18364A')
-                    Text(item.provider + ' · ' + item.skill + ' · ' + item.reachability)
-                      .fontSize(13).fontColor('#617483')
-                  }.padding(15).width('100%').alignItems(HorizontalAlign.Start)
-                    .backgroundColor('#F2F7F8').borderRadius(12)
-                    .onClick(() => {
-                      if (item.reachability === 'reachable') this.openUrl(item.url);
-                    })
-                }, (item: ResourceRecord) => item.id)
+                this.resourceView()
               } else if (this.selectedTab === 2) {
-                this.heading('进度', '学习记录与统计将在下一阶段开放')
+                this.heading('进度', '月度统计将在下一阶段开放')
+                Text('连续学习 ' + this.streak + ' 天').fontSize(18)
+                Text('今日完成 ' + this.completedCount + ' / 4').fontSize(18)
               } else {
                 this.heading('我的', '本地学习设置')
                 Text('当前级别  ' + this.currentLevel).fontSize(21).fontColor('#176381')
