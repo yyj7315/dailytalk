@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { connection } from '@kit.NetworkKit';
 import { AssessmentRecord, DailyRepository, PlacementReport, ResourceRecord, WordRecord } from '../data/DailyRepository';
 import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary,
   levelFromVocabulary, makeQuiz, finalLevel, dailyNewWords } from '../service/placement';
@@ -12,6 +13,7 @@ import { MonthlyReport, MonthlyReportInput, REPORT_DISCLAIMER, buildMonthlyRepor
 import { AudioService, TtsInitState } from '../service/AudioService';
 
 const VOICE_DOWNLOADING_TIP = '正在下载英语语音包，完成后可发音…';
+const OFFLINE_LINK_TIP = '当前无网络，打开外部学习资源需先联网（词卡、复习、统计与录音可离线使用）';
 
 @Entry
 @Component
@@ -109,6 +111,14 @@ struct Index {
   private tabs: string[] = ['今日', '资源', '进度', '我的'];
 
   aboutToAppear(): void { this.load(); }
+  onPageShow(): void {
+    // Coming back from background (or another app) may cross midnight or a
+    // monthly due date; refresh the today card and progress tab in place.
+    if (this.phase === 'home' && this.repo.getSettings().level) {
+      this.refreshToday();
+      if (this.selectedTab === 2) this.loadProgressTab();
+    }
+  }
   onPageHide(): void {
     if (this.isRecording) this.audio.stop().then(() => {
       this.isRecording = false; this.hasRecording = true;
@@ -193,7 +203,20 @@ struct Index {
     }
   }
 
+  private hasNetwork(): boolean {
+    try {
+      return connection.hasDefaultNetSync();
+    } catch (error) {
+      console.error('Check network failed: ' + String(error));
+      return true;
+    }
+  }
+
   private async openUrl(url: string): Promise<boolean> {
+    if (!this.hasNetwork()) {
+      this.linkMessage = OFFLINE_LINK_TIP;
+      return false;
+    }
     try {
       await (getContext(this) as common.UIAbilityContext).openLink(url,
         { appLinkingOnly: false });
@@ -611,11 +634,16 @@ struct Index {
     return this.resources.find((item) => item.id === this.chosenResourceId) || null;
   }
   private async openLearningLink(url: string): Promise<void> {
+    if (!this.hasNetwork()) {
+      this.linkMessage = OFFLINE_LINK_TIP;
+      return;
+    }
     if (this.isRecording) {
       await this.audio.stop(); this.isRecording = false; this.hasRecording = true;
     }
     const opened = await this.openUrl(url);
-    this.linkMessage = opened ? '已跳转，学完回来打卡' : '打开失败，请尝试备选资源';
+    if (opened) this.linkMessage = '已跳转，学完回来打卡';
+    else if (this.hasNetwork()) this.linkMessage = '打开失败，请尝试备选资源';
   }
   private async submitTask(): Promise<void> {
     try {
@@ -792,7 +820,8 @@ struct Index {
         Text('同级备选').fontSize(18).fontWeight(FontWeight.Bold).margin({ top: 10 })
         ForEach(this.task.alternatives, (item: PlanResource) => {
           Button(item.title + ' · ' + this.roleLabel(item.role) + ' · ' + this.reachLabel(item.reachability))
-            .width('100%').fontSize(13).onClick(() => {
+            .width('100%').height(58).fontSize(13).padding({ left: 10, right: 10 })
+            .labelStyle({ maxLines: 2, overflow: TextOverflow.Ellipsis }).onClick(() => {
               this.chosenResourceId = item.id; this.linkMessage = '已切换资源，可点击上方主按钮';
             })
         }, (item: PlanResource) => item.id)
@@ -923,7 +952,8 @@ struct Index {
     }
     Row({ space: 5 }) {
       ForEach(['all', 'A1', 'A2', 'B1', 'B2'], (level: string) => {
-        Button(level === 'all' ? '全部' : level).layoutWeight(1).fontSize(13)
+        Button(level === 'all' ? '全部' : level).layoutWeight(1).fontSize(12)
+          .padding({ left: 0, right: 0 })
           .backgroundColor(this.levelFilter === level ? '#176381' : '#E8F4F7')
           .fontColor(this.levelFilter === level ? '#FFFFFF' : '#18364A')
           .onClick(() => { this.levelFilter = level; })
@@ -1184,7 +1214,7 @@ struct Index {
         this.policySection('2. 保存在本机的数据',
           '学习记录、词卡进度、测评与月度报告、收藏和设置保存在本机应用数据库与偏好设置中；口语录音保存在应用本机目录。')
         this.policySection('3. 权限说明',
-          '仅申请麦克风权限，用于口语录音，且只在你主动点击“开始录音”时申请。拒绝后仍可使用除录音以外的全部功能，录音可随时删除。不申请位置、通讯录、存储、相机等权限。')
+          '麦克风权限（ohos.permission.MICROPHONE）用于口语录音，且只在你主动点击“开始录音”时申请；拒绝后仍可使用除录音以外的全部功能，录音可随时删除。另声明网络状态查询权限（ohos.permission.GET_NETWORK_INFO，系统自动授予、无弹窗），仅用于判断是否联网并在无网络时提示，应用不发起任何网络请求、不上传数据。不申请位置、通讯录、存储、相机等权限。')
         this.policySection('4. 第三方学习资源',
           '听力、阅读、口语和词典内容通过系统浏览器打开第三方网站，适用该网站自己的隐私政策与版权条款。本应用不内嵌其内容，也不会向第三方传递你的学习数据。')
         this.policySection('5. 数据删除',
@@ -1246,7 +1276,7 @@ struct Index {
         })
         Text('多').fontSize(12).fontColor('#617483')
         Text('每格为当天完成的任务数（0–4 项）').fontSize(12).fontColor('#617483')
-          .margin({ left: 6 })
+          .margin({ left: 6 }).layoutWeight(1)
       }.width('100%')
       Text('最长连续 ' + this.statLongest + ' 天').fontSize(14).fontColor('#617483')
     }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
