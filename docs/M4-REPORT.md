@@ -96,7 +96,7 @@
   - 资源库显示「我的添加 · 仅本机 · 技能」；清空数据确认文案与隐私政策第 2 节同步；
   - 新增「添加分享的学习资源」面板：接收分享文本 → 预填解析的标题/链接，可选听力/口语/阅读（默认听力），确认后保存到本机，支持冷启动、后台、前台场景，普通启动不弹出。
 - `service/shareBus.ts` + `entryability/EntryAbility.ets` + `module.json5`：注册 `skills: ohos.want.action.sendData`。uris 同时声明 `type: text/plain`（旧式隐式匹配）与 `scheme: file + utd: general.plain-text / general.text, maxFileSupported: 1`——系统分享面板（Share Kit）按 UTD 匹配，只写 `type` 时应用不会出现在面板列表里。`onCreate` / `onNewWant` 先读取 `ohos.extra.param.key.content`（并兜底 `shareContent` / `content` / `text` / `ability.params.stream` / `http` uri），取不到时调用 Share Kit 的 `systemShare.getSharedData(want)` 解析面板传入的 `SharedRecord`（`content` / `title`），统一交给页面；日志不打印分享正文。
-- 文档：`README.md`、`docs/PRIVACY-POLICY.md`、`docs/privacy.html`、`privacy-site/index.html` 补充自定义/分享资源的本机存储与本地解析说明（线上隐私页需重新发布后生效）。
+- 文档：`README.md`、`docs/PRIVACY-POLICY.md`、`docs/privacy.html`、`privacy-site/index.html` 补充自定义/分享资源的本机存储与本地解析说明（`privacy-site/index.html` 已重新发布并覆盖线上页，链接不变，校验线上页已含「从系统分享接收」与「分享文字」说明）。
 
 ### 4.3 验证（真机 PLA-AL10）
 
@@ -117,4 +117,4 @@
 - 已在真机「抖音精选」41.7.0 走通「分享 → 系统分享 → 日常英语 DailyTalk → 保存」与冷启动路径；抖音主应用（`com.ss.hm.ugc.aweme`）未单独走，分享文案格式相同时应一致。
 - 踩坑记录：Share Kit 分享面板只认 `utd`（不认 `type`）；旧的 `aa start` 隐式匹配则按 `type`，所以两套声明都要保留。
 - 分享文字只在本机解析与保存，不上传；保存前用户可修改名称、链接与技能。
-- 隐私政策文案已更新（自定义/分享资源本机存储与解析），线上隐私页仍是上一版，需确认后重新发布覆盖（链接不变）。
+- 隐私政策文案已更新（自定义/分享资源本机存储与解析），线上隐私页已重新发布覆盖，链接不变。
