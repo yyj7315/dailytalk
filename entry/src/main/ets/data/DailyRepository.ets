@@ -5,6 +5,7 @@ import { Level, PlacementWord, dailyNewWords } from '../service/placement';
 import { WordProgress, Grade, reviewWord } from '../service/srs';
 import { PlanLog, localDate } from '../service/plan';
 import { nextMonthlyDue, CONSOLIDATE_MS } from '../service/monthly';
+import { buildCustomResource } from '../service/custom';
 import type { MonthlyReport } from '../service/report';
 
 export interface WordRecord extends PlacementWord {
@@ -28,6 +29,7 @@ export interface ResourceRecord {
   steps: string[];
   role: string;
   reachability: string;
+  custom: boolean;
 }
 
 export interface UserSettings {
@@ -68,14 +70,16 @@ const CREATE_SQL: string[] = [
   'CREATE TABLE IF NOT EXISTS word_progress (wordId INTEGER PRIMARY KEY, status TEXT NOT NULL, stage INTEGER NOT NULL DEFAULT 0, ease REAL NOT NULL DEFAULT 2.5, dueAt INTEGER, lastReviewedAt INTEGER, reviewCount INTEGER NOT NULL DEFAULT 0, lapseCount INTEGER NOT NULL DEFAULT 0, firstLearnedAt INTEGER)',
   'CREATE TABLE IF NOT EXISTS study_log (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT NOT NULL, skill TEXT NOT NULL, resourceId TEXT, itemId TEXT, plannedMinutes INTEGER, ratingType TEXT, ratingValue TEXT, note TEXT, completedAt INTEGER)',
   'CREATE TABLE IF NOT EXISTS assessments (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, startedAt INTEGER NOT NULL, finishedAt INTEGER NOT NULL, levelBefore TEXT, levelSuggested TEXT NOT NULL, vocabScore INTEGER NOT NULL, selfScoresJson TEXT, reportJson TEXT NOT NULL)',
-  'CREATE TABLE IF NOT EXISTS bookmarks (resourceId TEXT PRIMARY KEY, createdAt INTEGER NOT NULL)'
-  ,'CREATE TABLE IF NOT EXISTS link_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, resourceId TEXT NOT NULL, reportedAt INTEGER NOT NULL)'
+  'CREATE TABLE IF NOT EXISTS bookmarks (resourceId TEXT PRIMARY KEY, createdAt INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS link_reports (id INTEGER PRIMARY KEY AUTOINCREMENT, resourceId TEXT NOT NULL, reportedAt INTEGER NOT NULL)',
+  'CREATE TABLE IF NOT EXISTS user_resources (id TEXT PRIMARY KEY, title TEXT NOT NULL, url TEXT NOT NULL, skill TEXT NOT NULL, createdAt INTEGER NOT NULL)'
 ];
 
 export class DailyRepository {
   private store: relationalStore.RdbStore | null = null;
   private prefs: preferences.Preferences | null = null;
   private words: WordRecord[] = [];
+  private builtinResources: ResourceRecord[] = [];
   private resources: ResourceRecord[] = [];
   private settings: UserSettings = {
     level: '', dailyMinutes: 25, newWordsPerDay: 0, startDate: '',
@@ -103,7 +107,10 @@ export class DailyRepository {
       reviewBoostUntil: await this.prefs.get('reviewBoostUntil', 0) as number
     };
     this.words = JSON.parse(this.readJson(context, 'words.json')) as WordRecord[];
-    this.resources = JSON.parse(this.readJson(context, 'resources.json')) as ResourceRecord[];
+    this.builtinResources = JSON.parse(this.readJson(context, 'resources.json')) as ResourceRecord[];
+    for (const item of this.builtinResources) item.custom = false;
+    this.resources = this.builtinResources.slice();
+    await this.loadCustomResources();
     const result = await this.store.querySql('SELECT COUNT(*) AS total FROM words');
     let existing = 0;
     if (result.goToFirstRow()) existing = result.getLong(result.getColumnIndex('total'));
@@ -132,6 +139,51 @@ export class DailyRepository {
   getWords(): WordRecord[] { return this.words; }
   getResources(): ResourceRecord[] { return this.resources; }
   getSettings(): UserSettings { return this.settings; }
+
+  private customRecord(id: string, title: string, url: string, skill: string): ResourceRecord {
+    const base = buildCustomResource(id, title, url, skill);
+    return {
+      id: base.id, title: base.title, provider: base.provider, url: base.url, skill: base.skill,
+      levels: base.levels, minutes: base.minutes, steps: base.steps, role: base.role,
+      reachability: base.reachability, custom: base.custom
+    };
+  }
+
+  private async loadCustomResources(): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    const result = await this.store.querySql('SELECT id,title,url,skill,createdAt FROM user_resources ORDER BY createdAt, id');
+    while (result.goToNextRow()) {
+      this.resources.push(this.customRecord(
+        result.getString(result.getColumnIndex('id')),
+        result.getString(result.getColumnIndex('title')),
+        result.getString(result.getColumnIndex('url')),
+        result.getString(result.getColumnIndex('skill'))));
+    }
+    result.close();
+  }
+
+  // Learner-added links stay on this device and only feed the same-skill
+  // alternatives list; they never replace a built-in primary resource.
+  async addCustomResource(title: string, url: string, skill: string, now: number = Date.now()): Promise<ResourceRecord> {
+    if (!this.store) throw new Error('Storage unavailable');
+    let id = 'custom-' + now.toString(36);
+    let suffix = 1;
+    while (this.resources.some((item) => item.id === id)) {
+      suffix++;
+      id = 'custom-' + now.toString(36) + '-' + suffix;
+    }
+    const record: ResourceRecord = this.customRecord(id, title, url, skill);
+    await this.store.executeSql('INSERT INTO user_resources (id,title,url,skill,createdAt) VALUES (?,?,?,?,?)',
+      [id, title, url, skill, now]);
+    this.resources.push(record);
+    return record;
+  }
+
+  async deleteCustomResource(id: string): Promise<void> {
+    if (!this.store) throw new Error('Storage unavailable');
+    await this.store.executeSql('DELETE FROM user_resources WHERE id=?', [id]);
+    this.resources = this.resources.filter((item) => item.id !== id);
+  }
 
   async saveDailyMinutes(minutes: number): Promise<void> {
     if (!this.prefs) throw new Error('Preferences unavailable');
@@ -304,9 +356,10 @@ export class DailyRepository {
   // bundled resource index stay so the app is immediately usable again.
   async clearAllData(): Promise<void> {
     if (!this.store) throw new Error('Storage unavailable');
-    for (const table of ['word_progress', 'study_log', 'assessments', 'bookmarks', 'link_reports']) {
+    for (const table of ['word_progress', 'study_log', 'assessments', 'bookmarks', 'link_reports', 'user_resources']) {
       await this.store.executeSql('DELETE FROM ' + table);
     }
+    this.resources = this.builtinResources.slice();
     if (this.prefs) {
       await this.prefs.clear();
       await this.prefs.flush();

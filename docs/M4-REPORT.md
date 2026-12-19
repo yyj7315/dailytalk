@@ -75,3 +75,41 @@
 - [ ] 软著材料（源码 60 页 + 说明书）
 - [ ] APP 备案
 - [ ] AGC 建应用、正式签名 `.app`、上架自检清单
+
+## 4. 同级备选支持自定义资源与系统分享接收（2026-12-19 完成）
+
+### 4.1 需求
+
+- 学习资料「同级备选」里的资源可以自己添加；
+- 刷抖音时看到好的英语资源，可从系统分享面板直接分享到本应用保存。
+
+### 4.2 实现
+
+- `service/custom.ts`（纯函数，可单测）：
+  - `normalizeCustomUrl` / `validateCustomResource`：只接受 http/https，未写协议自动补 `https://`，拒绝 `javascript:`、`data:`、`file:`、空格、无域名等；名称必填且 ≤ 40 字。
+  - `buildCustomResource`：自定义资源 `role: custom`、全级别 A1–B2、来源「我的资源」、`custom: true`。
+  - `parseSharedResource`：从抖音等分享文案中提取首条链接与标题，清洗「复制打开抖音 / 复制此链接 / 打开抖音搜索 / 直接观看视频 / 查看TA的更多作品」等模板及分享码 token，无标题时回退「抖音分享」，无链接时给出提示。
+- `service/plan.ts`：同级备选纳入 `role === 'custom'`；主资源池仍只取内置 `primary`，自定义资源只作为备选，不抢占每日主资源。
+- `data/DailyRepository.ets`：新增 `user_resources` 表（id/title/url/skill/createdAt），启动时加载并合并进资源列表；`addCustomResource` / `deleteCustomResource`；`clearAllData` 一并清空 `user_resources` 并还原内置资源列表。
+- `pages/Index.ets`：
+  - 任务详情页「同级备选」选中项高亮，自定义项带两步确认删除；「＋ 添加我的资源」表单（名称、链接、校验提示），保存后即时刷新今日任务与当前任务；
+  - 资源库显示「我的添加 · 仅本机 · 技能」；清空数据确认文案与隐私政策第 2 节同步；
+  - 新增「添加分享的学习资源」面板：接收分享文本 → 预填解析的标题/链接，可选听力/口语/阅读（默认听力），确认后保存到本机，支持冷启动、后台、前台场景，普通启动不弹出。
+- `service/shareBus.ts` + `entryability/EntryAbility.ets` + `module.json5`：注册 `skills: ohos.want.action.sendData + text/plain`；`onCreate` / `onNewWant` 读取 `ohos.extra.param.key.content`（并兜底 `shareContent` / `content` / `text` / `ability.params.stream` / `http` uri）交给页面。
+- 文档：`README.md`、`docs/PRIVACY-POLICY.md`、`docs/privacy.html`、`privacy-site/index.html` 补充自定义/分享资源的本机存储与本地解析说明（线上隐私页需重新发布后生效）。
+
+### 4.3 验证（真机 PLA-AL10）
+
+- 单测：新增 `entry/src/test/custom.test.mjs` 10 例，全量 52/52 通过（`node --experimental-strip-types --test entry/src/test/*.test.mjs`）；覆盖 URL 规范化/拒绝项、表单校验、自定义资源字段、同级备选只作备选不抢主资源、当日选中记忆、抖音文案解析与标题清洗。
+- 应用内添加（r84–r92）：听力任务详情 → 打开添加表单 → 空保存提示「请填写资源名称」→ 名称「BBC 6 Minute English」、链接只填 `bbc.co.uk/learningenglish` → 保存后「同级备选」5→6 条并出现「我的添加」行 → 选中后今日资源变为「BBC 6 Minute English · 我的资源」→ 打开跳转系统浏览器 `bbc.co.uk`（已自动补 https）→ 杀进程重启后备选仍为 6 条 → 两步确认删除后恢复 5 条。
+- 系统分享模拟（r93–r98）：
+  - 冷启动：`aa start -a EntryAbility -b com.yongjie.dailytalk -A ohos.want.action.sendData -t text/plain --ps ohos.extra.param.key.content "8.76 复制打开抖音，看看【每日英语的作品】每天学 5 句日常口语 https://v.douyin.com/iRNBho6u/ ..."` → 直接弹出面板，预填标题「每天学 5 句日常口语」与链接 → 选「口语」保存 → 今日口语卡同级备选 2→3 条，口语任务页出现「每天学 5 句日常口语 · 我的添加」，重装/重启后仍在 → 删除后恢复 2 条。
+  - 热启动（应用在前台）：再次发送分享 → 面板正常弹出；修复「打开抖音搜索」模板清洗后，无标题文案回退为「抖音分享」。
+  - 普通启动（`aa start -a EntryAbility -b com.yongjie.dailytalk`）不出现分享面板，仍进入今日页。
+- 清理：测试添加的自定义资源已全部删除，听力/口语/阅读同级备选恢复为 5/2/2 条，手机停在今日页。
+
+### 4.4 说明与待办
+
+- 测试手机未安装抖音，分享面板入口（抖音「分享 → 更多/系统分享 → 日常英语 DailyTalk」）需在有抖音的手机上点一次确认；应用已按系统 `ohos.want.action.sendData` + `text/plain` 标准注册。
+- 分享文字只在本机解析与保存，不上传；保存前用户可修改名称、链接与技能。
+- 隐私政策文案已更新（自定义/分享资源本机存储与解析），线上隐私页仍是上一版，需确认后重新发布覆盖（链接不变）。

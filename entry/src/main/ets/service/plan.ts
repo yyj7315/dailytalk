@@ -5,6 +5,7 @@ import { selectDailyWords } from './srs.ts';
 export interface PlanResource {
   id: string; title: string; provider: string; url: string; skill: string;
   levels: string[]; minutes: number; steps: string[]; role: string; reachability: string;
+  custom?: boolean;
 }
 export interface PlanLog {
   date: string; skill: string; resourceId: string; completedAt: number;
@@ -46,8 +47,10 @@ export function buildTodayPlan<T extends DailyWord>(today: number, level: Level,
     pool.sort((a, b) => lastUsed(a.id) - lastUsed(b.id) || a.id.localeCompare(b.id));
     const completedLog = todayLogs.find((log) => log.skill === skill);
     const primary = completedLog ? resources.find((item) => item.id === completedLog.resourceId) || pool[0] : pool[0];
+    // Learner-added custom links are offered as alternatives only; they never
+    // join the primary rotation, so built-in reachable resources stay primary.
     const alternatives = resources.filter((item) => item.skill === skill && item.levels.includes(level) &&
-      item.id !== primary?.id && (item.role === 'primary' || item.role === 'backup'));
+      item.id !== primary?.id && (item.role === 'primary' || item.role === 'backup' || item.role === 'custom'));
     const fallbackMinutes = Math.max(2, Math.round((dailyMinutes - vocabMinutes) / 3));
     tasks.push({ skill, title: skill === 'listening' ? '听力' : skill === 'speaking' ? '口语' : '阅读',
       minutes: primary ? primary.minutes : fallbackMinutes, resource: primary || null,
