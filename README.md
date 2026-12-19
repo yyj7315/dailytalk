@@ -6,7 +6,7 @@
 
 M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M3 完成：进度页统计（连续学习天数、月历热力图、累计时长、词汇掌握度、各技能完成天数、定级记录）+ 月度小测与月报（30 天周期、词汇 20 题、听力/阅读自检与口语自评、加权综合分、升级/保持/巩固建议、历史月报、升级建议确认后切级别与词带）+ 隐私政策/来源声明页 + 清空本机数据。M3 记录见 [docs/M3-REPORT.md](docs/M3-REPORT.md)，隐私政策见 [docs/PRIVACY-POLICY.md](docs/PRIVACY-POLICY.md)（在线公开页：<https://dailytalk-privacy.app.workbuddy.host/?sharecode=NNE4DHENO2>）；M2 记录见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
 
-补充（M4 回归）：任务页「同级备选」支持自行添加、切换和删除本机自定义资源（仅存本机）；应用注册了系统分享接收（`ohos.want.action.sendData` / `text/plain`），在抖音等应用点「分享 → 更多/系统分享 → 日常英语 DailyTalk」，应用会识别分享文案里的链接与标题，确认名称、链接和所属技能后保存到对应任务的同级备选。
+补充（M4 回归）：任务页「同级备选」支持自行添加、切换和删除本机自定义资源（仅存本机）；应用注册了系统分享接收（`ohos.want.action.sendData`，同时声明 Share Kit 的 UTD `general.plain-text` / `general.text` 与 `text/plain`），已在真机「抖音精选」实测：视频页「分享 → 操作行左滑 → 系统分享 → 日常英语」后会弹出面板，识别分享文案里的链接与标题并清洗随机码/截断省略号，确认名称、链接和所属技能后保存到对应任务的同级备选。
 
 ## 词表构建
 

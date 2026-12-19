@@ -21,6 +21,13 @@ test('parses Douyin share text with trailing code token and no caption', () => {
   assert.equal(b.message, '');
   assert.equal(b.title, '抖音分享');
 });
+test('parses ShareKit text with clipped caption and trailing random code tokens', () => {
+  const raw = '5.87 【抖音精选】点击链接or复制打开app，看看【阿x香a的图文作品】GPT等等Ai大模型！网页插件教程✨。强烈推荐As... https://v.douyin.com/PYf7QBH-Nd0/ :1pm 07/25 VLJ:/ m@d.AT ';
+  const p = parseSharedResource(raw);
+  assert.equal(p.url, 'https://v.douyin.com/PYf7QBH-Nd0/');
+  assert.equal(p.title, 'GPT等等Ai大模型！网页插件教程✨。强烈推荐');
+  assert.equal(p.message, '');
+});
 test('shared text without scheme or without link is handled', () => {
   const bare = parseSharedResource('English listening practice v.douyin.com/abc123/');
   assert.equal(bare.url, 'https://v.douyin.com/abc123/');

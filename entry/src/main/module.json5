@@ -32,7 +32,11 @@
           { "entities": ["entity.system.home"], "actions": ["ohos.want.action.home"] },
           {
             "actions": ["ohos.want.action.sendData"],
-            "uris": [{ "type": "text/plain" }]
+            "uris": [
+              { "type": "text/plain" },
+              { "scheme": "file", "utd": "general.plain-text", "maxFileSupported": 1 },
+              { "scheme": "file", "utd": "general.text", "maxFileSupported": 1 }
+            ]
           }
         ]
       }

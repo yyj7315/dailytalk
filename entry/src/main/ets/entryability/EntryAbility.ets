@@ -1,6 +1,7 @@
 import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { systemShare } from '@kit.ShareKit';
 import { publishSharedText } from '../service/shareBus';
 
 const SHARE_KEYS: string[] = ['ohos.extra.param.key.content', 'ohos.extra.param.key.shareContent',
@@ -19,6 +20,31 @@ export default class EntryAbility extends UIAbility {
     return '';
   }
 
+  private readShareKitText(want: Want): void {
+    try {
+      systemShare.getSharedData(want).then((data: systemShare.SharedData) => {
+        const records: systemShare.SharedRecord[] = data.getRecords();
+        for (const record of records) {
+          const content: string = record.content ? record.content : '';
+          const title: string = record.title ? record.title : '';
+          if (content.trim().length > 0) {
+            publishSharedText(content);
+            return;
+          }
+          if (title.trim().length > 0) {
+            publishSharedText(title);
+            return;
+          }
+        }
+        console.warn('DailyTalk share kit data has no text');
+      }).catch((error: BusinessError) => {
+        console.warn('DailyTalk getSharedData failed: ' + String(error));
+      });
+    } catch (error) {
+      console.warn('DailyTalk getSharedData threw: ' + String(error));
+    }
+  }
+
   private handleWant(want: Want): void {
     try {
       const action = want.action ? want.action : '';
@@ -28,7 +54,7 @@ export default class EntryAbility extends UIAbility {
       console.info('DailyTalk shared want action=' + action + ' type=' + type);
       const text = this.sharedTextFrom(want);
       if (text) publishSharedText(text);
-      else console.warn('DailyTalk shared want has no text payload');
+      else this.readShareKitText(want);
     } catch (error) {
       console.error('Handle shared want failed: ' + String(error));
     }

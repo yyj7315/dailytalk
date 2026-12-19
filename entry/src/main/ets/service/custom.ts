@@ -122,12 +122,23 @@ function cleanSharedTitle(text: string): string {
     if (!item) continue;
     if (/^\d+([\/:.\-]\d+)+[.。!！]?$/.test(item)) continue;
     if (/^[a-z0-9]{1,4}[:：]$/i.test(item)) continue;
+    // Douyin attaches random codes around the link, e.g. ":1pm" and "VLJ:/".
+    if (/^[:：][a-z0-9]{1,4}$/i.test(item) && /[a-z]/i.test(item)) continue;
+    if (/^[a-z0-9]{1,4}[:：]\/$/i.test(item)) continue;
     if (item.indexOf('@') >= 0 && !/[\u4e00-\u9fa5]/.test(item)) continue;
     kept.push(item);
   }
   let title = kept.join(' ').trim();
   title = title.replace(/^[\s，。！？、,.!?:：;；~～\-—·]+/, '');
+  // System-share captions are clipped with "..."; drop the marker and any
+  // half-cut Latin word right before it (e.g. "强烈推荐As..." -> "强烈推荐").
+  const clipped = /(\.\.\.|…)\s*$/.test(title);
+  if (clipped) title = title.replace(/(\.\.\.|…)+\s*$/, '');
   title = title.replace(/[\s，。！？、,.!?:：;；~～\-—·]+$/, '');
+  if (clipped) {
+    title = title.replace(/([\u4e00-\u9fa5][\s，。！？、,.!?:：;；]*)[A-Za-z]{1,8}$/, '$1').trim();
+    title = title.replace(/[\s，。！？、,.!?:：;；~～\-—·]+$/, '');
+  }
   if (title === '图文作品' || title === '作品' || title === '视频' || title === '的') title = '';
   // Fall back to the author block when the caption was empty or generic.
   if (!title) {
