@@ -166,7 +166,8 @@ struct Index {
         }.padding(26).width('100%').height('100%')
       } else if (this.phase === 'recognition') {
         Column({ space: 18 }) {
-          this.heading('认识这个词吗？', '词汇估测 ' + (this.recognitionIndex + 1) + ' / 60')
+          this.heading('认识这个词吗？', '词汇估测')
+          Text((this.recognitionIndex + 1) + ' / 60').fontSize(16).fontColor('#617483')
           Progress({ value: this.recognitionIndex + 1, total: 60 }).color('#176381')
           Blank()
           Text(this.sample[this.recognitionIndex].word).fontSize(42)
@@ -181,7 +182,9 @@ struct Index {
         }.padding(26).width('100%').height('100%')
       } else if (this.phase === 'quiz') {
         Column({ space: 15 }) {
-          this.heading('确认词义', '释义抽查 ' + (this.questionIndex + 1) + ' / ' + this.quiz.length)
+          this.heading('确认词义', '释义抽查')
+          Text((this.questionIndex + 1) + ' / ' + this.quiz.length)
+            .fontSize(16).fontColor('#617483')
           Progress({ value: this.questionIndex + 1, total: this.quiz.length }).color('#176381')
           Text(this.quiz[this.questionIndex].word).fontSize(38)
             .fontWeight(FontWeight.Bold).margin({ top: 45, bottom: 24 })
