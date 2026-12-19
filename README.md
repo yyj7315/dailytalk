@@ -1,31 +1,28 @@
 # 日常英语 · DailyTalk
 
-面向成人日常英语自学的 HarmonyOS 原生应用。计划提供本地学习安排、打卡、复习和进度统计；第三方学习内容通过系统浏览器在原站打开。
+面向成人日常英语自学的 HarmonyOS Stage / ArkTS 原生应用。纯本地、免费、无账号；第三方学习内容通过系统浏览器访问。
 
-**当前阶段：M0 立项准备。** 仓库目前只有可编译的四个 Tab 占位首页和资源入口清单；正式学习功能尚未开发。M0 结果见 [docs/M0-REPORT.md](docs/M0-REPORT.md)。
+## 功能状态
 
-## 目录
+M1 实现了首次引导、15/25/35 分钟目标、离线 5,000 词定级（60 词认识度 + 至多 15 词词义抽查）、可选 EF SET 外部结果覆盖、结果持久化、重新定级与今日/资源/进度/我的四个底部 Tab。今日任务和进度页仍是 M1 骨架，完整学习闭环属后续里程碑。验收记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
 
-- `AppScope/`：应用包名、名称和图标。
-- `entry/`：Stage 模型 ArkTS 主模块；`rawfile/resources.json` 是资源入口数据。
-- `tools/check_links.py`：不走环境代理的本机 HTTP 探测脚本。此结果不能代替真机浏览器验证。
-- `docs/`：里程碑报告。
+## 词表构建
 
-## 构建
+`python tools/build_wordlist.py` 从官方 NGSL 原始文件和 ECDICT 生成 `entry/src/main/resources/rawfile/words.json`。下载缓存默认在仓库外 `D:/yangyj/yinyuxuexi/.cache/wordlist/`，可用 `--cache` 指定。脚本拒绝缺源或大量缺词的生成。仓库只包含约 1 MB 的精简生成物，不包含 ECDICT 全量 CSV。
 
-使用 HarmonyOS API 26 Release SDK、Hvigor 和 ohpm，在纯英文路径打开工程。`build-profile.json5` 使用目标与兼容 SDK 26.0.0，与旧项目配置一致。命令行示例：
+- NGSL 1.2、NGSL-Spoken 1.2、NGSL-GR 1.0：Browne & Culligan，**CC BY-SA 4.0**。[项目与下载](https://www.newgeneralservicelist.com/word-lists)
+- ECDICT：Copyright Linwei，**MIT**。[项目与许可](https://github.com/skywind3000/ECDICT)
+- 第三方文章、音频、视频等版权归各原站及权利人。本应用只保存入口链接与自编索引，不抓取、不缓存、不内嵌第三方内容。
+
+## 构建与测试
+
+在纯英文路径的工程根目录，使用本机 HarmonyOS API 26 SDK：
 
 ```powershell
-hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+..\.harmony-cli\bin\hvigorw.bat assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
+node --experimental-strip-types --test entry/src/test/placement.test.mjs
 ```
 
-调试签名由 `devecocli signature generate --product default` 生成。`build-profile.json5` 中的 `signingConfigs` 是本地私有配置，不入库；克隆后需重新生成。签名证书、Profile 和口令也不得提交。
+调试签名配置位于本机 `build-profile.json5` 的 `signingConfigs`，该文件已在此工作区标记 `skip-worktree`。克隆后须在本机重新配置签名，绝不提交口令、证书、Profile、token 或私有签名配置。
 
-## 数据来源与许可
-
-- 应用代码采用 [MIT](LICENSE) 许可。
-- 后续计划使用 NGSL、NGSL-Spoken、NGSL-GR 词表，署名 Browne & Culligan，按 **CC BY-SA 4.0** 使用和分享词表数据；本仓库目前没有导入词表。
-- 后续计划使用 ECDICT 的词典字段，署名 Linwei，按 **MIT** 许可使用；本仓库不包含 ECDICT 全量 CSV。
-- `resources.json` 仅保存第三方网站入口、名称和自编学习步骤。第三方文章、音频、视频等版权归各原站及权利人；应用不抓取、缓存或内嵌这些内容。
-
-应用设计为纯本地使用，无账号、无后端、无广告、无内购、无统计 SDK；不收集或上传个人信息。访问资源链接由系统浏览器完成，受原站隐私政策约束。
+本应用 M1 不申请麦克风权限，不接 AI、WebView、后端、统计、广告或支付 SDK。学习进度仅存本机；卸载应用会删除本地数据。
