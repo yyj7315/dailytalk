@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- small conversation bubble with A -->
+  <path d="M 766 172 H 812 A 62 62 0 0 1 874 234 V 242 A 62 62 0 0 1 812 304 H 832 L 850 348 L 800 308 H 766 A 62 62 0 0 1 704 246 V 234 A 62 62 0 0 1 766 172 Z" fill="#FFC15E"/>
+  <text x="789" y="264" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="104" fill="#176381">A</text>
+  <!-- main speech bubble -->
+  <path d="M 308 300 H 684 A 140 140 0 0 1 824 440 V 650 A 140 140 0 0 1 684 790 H 452 C 392 830 342 860 304 880 C 290 888 278 878 281 862 C 288 826 294 786 296 748 V 440 A 140 140 0 0 1 308 300 Z" fill="#FFFFFF"/>
+  <text x="492" y="556" text-anchor="middle" dominant-baseline="central" font-family="Microsoft YaHei, SimHei, sans-serif" font-weight="700" font-size="318" fill="#176381">英</text>
+</svg>

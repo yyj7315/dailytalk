@@ -717,6 +717,18 @@ struct Index {
     if (value === 'custom') return '仅本机';
     return '国内网络待实测';
   }
+  private ratingText(value: string): string {
+    if (value.indexOf('{') === 0) {
+      try {
+        const stars = JSON.parse(value) as Record<string, number>;
+        return '流利 ' + String(stars['fluency'] ? stars['fluency'] : 0) + '/5 · 清晰 ' +
+          String(stars['intelligibility'] ? stars['intelligibility'] : 0) + '/5';
+      } catch (error) {
+        return value;
+      }
+    }
+    return value;
+  }
   private roleLabel(value: string): string {
     return value === 'primary' ? '主链接' : value === 'backup' ? '备选' : value === 'custom' ? '我的添加' : '工具';
   }
@@ -1133,7 +1145,7 @@ struct Index {
           .fontSize(21).fontWeight(FontWeight.Bold)
         if (item.resource) Text(item.resource.title + ' · ' + item.resource.provider)
           .fontSize(16).lineHeight(24)
-        Text('预计 ' + item.minutes + ' 分钟' + (item.completed ? ' · 自评 ' + item.ratingValue : ''))
+        Text('预计 ' + item.minutes + ' 分钟' + (item.completed ? ' · 自评 ' + this.ratingText(item.ratingValue) : ''))
           .fontSize(15).fontColor('#617483')
         Text('同级备选 ' + item.alternatives.length + ' 条').fontSize(14).fontColor('#617483')
         Button('查看任务 / 切换资源').width('100%').onClick(() => { this.openTask(item); })
