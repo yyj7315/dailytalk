@@ -2,6 +2,7 @@ import { common, abilityAccessCtrl } from '@kit.AbilityKit';
 import { media } from '@kit.MediaKit';
 import { fileIo } from '@kit.CoreFileKit';
 import { textToSpeech } from '@kit.CoreSpeechKit';
+import { BusinessError } from '@kit.BasicServicesKit';
 
 export class AudioService {
   private engine: textToSpeech.TextToSpeechEngine | null = null;
@@ -43,8 +44,31 @@ export class AudioService {
       return result.authResults.length > 0 && result.authResults[0] === 0;
     } catch (error) { console.error('Microphone permission request failed: ' + String(error)); return false; }
   }
+  private closeRecorderFd(): void {
+    if (this.fd >= 0) {
+      try { fileIo.closeSync(this.fd); } catch (_) {}
+      this.fd = -1;
+    }
+  }
+  private closePlaybackFd(): void {
+    if (this.playbackFd >= 0) {
+      try { fileIo.closeSync(this.playbackFd); } catch (_) {}
+      this.playbackFd = -1;
+    }
+  }
+  private sweepStaleRecordings(filesDir: string): void {
+    try {
+      const names = fileIo.listFileSync(filesDir);
+      for (const name of names) {
+        if (name.startsWith('practice-') && name.endsWith('.m4a')) {
+          try { fileIo.unlinkSync(filesDir + '/' + name); } catch (_) {}
+        }
+      }
+    } catch (error) { console.error('Recording sweep failed: ' + String(error)); }
+  }
   async start(context: common.UIAbilityContext): Promise<string> {
     await this.deleteRecording();
+    this.sweepStaleRecordings(context.filesDir);
     this.recordingFile = context.filesDir + '/practice-' + Date.now() + '.m4a';
     const file = fileIo.openSync(this.recordingFile,
       fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
@@ -59,36 +83,81 @@ export class AudioService {
       return this.recordingFile;
     } catch (error) {
       if (this.recorder) { try { await this.recorder.release(); } catch (_) {} this.recorder = null; }
-      fileIo.closeSync(this.fd); this.fd = -1;
+      this.closeRecorderFd();
       await this.deleteRecording();
       throw new Error(String(error));
     }
   }
   async stop(): Promise<string> {
     if (!this.recorder) return this.recordingFile;
-    await this.recorder.stop();
-    await this.recorder.release(); this.recorder = null;
-    if (this.fd >= 0) { fileIo.closeSync(this.fd); this.fd = -1; }
+    try {
+      await this.recorder.stop();
+      await this.recorder.release();
+    } finally {
+      this.recorder = null;
+      this.closeRecorderFd();
+    }
     return this.recordingFile;
   }
-  async play(): Promise<boolean> {
+  async play(onCompleted?: () => void): Promise<boolean> {
     if (!this.recordingFile) return false;
     try {
-      if (this.player) { await this.player.release(); this.player = null; }
-      if (this.playbackFd >= 0) { fileIo.closeSync(this.playbackFd); this.playbackFd = -1; }
+      if (this.player) {
+        try { await this.player.release(); } catch (_) {}
+        this.player = null;
+      }
+      this.closePlaybackFd();
       const file = fileIo.openSync(this.recordingFile, fileIo.OpenMode.READ_ONLY);
       this.playbackFd = file.fd;
-      this.player = await media.createAVPlayer();
-      this.player.url = 'fd://' + file.fd;
-      await this.player.prepare();
-      await this.player.play();
-      return true;
+      const player = await media.createAVPlayer();
+      this.player = player;
+      return await new Promise<boolean>((resolve) => {
+        let settled = false;
+        const finish = (ok: boolean): void => {
+          if (!settled) { settled = true; resolve(ok); }
+        };
+        player.on('stateChange', (state: media.AVPlayerState) => {
+          if (state === 'initialized') {
+            player.prepare().catch((error: Error) => {
+              console.error('Recording prepare failed: ' + String(error));
+              finish(false);
+            });
+          } else if (state === 'prepared') {
+            player.play().then(() => finish(true)).catch((error: Error) => {
+              console.error('Recording play failed: ' + String(error));
+              finish(false);
+            });
+          } else if (state === 'completed') {
+            if (this.player === player) this.player = null;
+            player.release().catch(() => {});
+            if (onCompleted) onCompleted();
+          } else if (state === 'error') {
+            finish(false);
+          }
+        });
+        player.on('error', (error: BusinessError) => {
+          console.error('Recording player error: ' + String(error));
+          finish(false);
+        });
+        try {
+          player.url = 'fd://' + file.fd;
+        } catch (error) {
+          console.error('Recording url failed: ' + String(error));
+          finish(false);
+        }
+      });
     } catch (error) { console.error('Recording playback failed: ' + String(error)); return false; }
   }
   async deleteRecording(): Promise<void> {
-    if (this.recorder) { try { await this.stop(); } catch (_) {} }
-    if (this.player) { try { await this.player.release(); } catch (_) {} this.player = null; }
-    if (this.playbackFd >= 0) { fileIo.closeSync(this.playbackFd); this.playbackFd = -1; }
+    if (this.recorder) {
+      try { await this.stop(); } catch (_) {}
+      this.recorder = null;
+    }
+    if (this.player) {
+      try { await this.player.release(); } catch (_) {}
+      this.player = null;
+    }
+    this.closePlaybackFd();
     if (this.recordingFile) {
       try { fileIo.unlinkSync(this.recordingFile); } catch (_) {}
       this.recordingFile = '';

@@ -429,10 +429,16 @@ struct Index {
             .onClick(() => { this.recordAction(); })
           if (this.hasRecording) {
             Button('回放录音').onClick(async () => {
-              if (!await this.audio.play()) this.audioMessage = '回放失败';
+              this.audioMessage = '正在回放…';
+              const ok = await this.audio.play(() => { this.audioMessage = '回放结束，可重录或自评'; });
+              if (ok) this.audioMessage = '正在回放录音（仅本机）';
+              else this.audioMessage = '回放失败，请重录后再试';
             })
             Button('删除本次录音').onClick(async () => {
-              await this.audio.deleteRecording(); this.hasRecording = false; this.audioMessage = '录音已删除';
+              try { await this.audio.deleteRecording(); }
+              catch (error) { console.error('Delete recording failed: ' + String(error)); }
+              this.hasRecording = false;
+              this.audioMessage = '录音已删除';
             })
           }
           Text('流畅度 ' + this.fluency + ' / 5').fontSize(17)
@@ -524,7 +530,7 @@ struct Index {
         (skill: string) => {
           Button(skill === 'all' ? '全部' : skill === 'listening' ? '听' : skill === 'reading' ? '读' :
             skill === 'speaking' ? '说' : skill === 'dictionary' ? '查词' : '定级')
-            .fontSize(13).layoutWeight(1)
+            .fontSize(12).layoutWeight(1).padding({ left: 0, right: 0 })
             .backgroundColor(this.skillFilter === skill ? '#176381' : '#E8F4F7')
             .fontColor(this.skillFilter === skill ? '#FFFFFF' : '#18364A')
             .onClick(() => { this.skillFilter = skill; })
