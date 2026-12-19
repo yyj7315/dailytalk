@@ -17,11 +17,11 @@
       "盲听一遍",
       "查看文本再听并自评"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "listening",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站；国内可达性以本次探测为准。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。"
+    "note": "课程位于第三方网站；国内可达性以本次探测为准。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "listening-esl-lab",
@@ -41,11 +41,11 @@
       "先听后看题",
       "重听并自评"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "listening",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://www.esl-lab.com/。未进行真机浏览器验证。"
+    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://www.esl-lab.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "listening-breaking-news",
@@ -65,11 +65,11 @@
       "听音频抓大意",
       "查看文本再听"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "listening",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。"
+    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "listening-british-council",
@@ -181,11 +181,11 @@
       "通读抓大意",
       "记录生词并自评"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "reading",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。"
+    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "reading-news-in-levels",
@@ -252,11 +252,11 @@
       "跟读三句",
       "录音回放后自评"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "speaking",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。"
+    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "speaking-bbc-pronunciation",
@@ -343,11 +343,11 @@
       "在原站完成免费测试",
       "将 CEFR 结果填回应用"
     ],
-    "role": "primary",
+    "role": "backup",
     "fallbackGroup": "placement",
     "reachability": "verified",
     "verifiedAt": "2026-12-19",
-    "note": "外部校准；测试在第三方网站完成。 本机直连 HTTP 200；最终地址 https://www.efset.org/ef-set-50/。未进行真机浏览器验证。"
+    "note": "外部校准；测试在第三方网站完成。 本机直连 HTTP 200；最终地址 https://www.efset.org/ef-set-50/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
   },
   {
     "id": "placement-ef-quick",

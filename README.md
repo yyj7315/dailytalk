@@ -19,7 +19,7 @@
 hvigorw assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 ```
 
-未配置 `com.yongjie.dailytalk` 的调试签名时，仅生成 `entry-default-unsigned.hap`，无法装机。签名证书、Profile、密码和本机配置不得提交。
+调试签名由 `devecocli signature generate --product default` 生成。`build-profile.json5` 中的 `signingConfigs` 是本地私有配置，不入库；克隆后需重新生成。签名证书、Profile 和口令也不得提交。
 
 ## 数据来源与许可
 
