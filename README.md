@@ -4,7 +4,7 @@
 
 ## 功能状态
 
-M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M2 开发侧验证见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；月测、热力图与清空数据仍属于 M3。M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
+M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M3 进行中：进度页已接入统计（连续学习天数、月历热力图、累计时长、词汇掌握度、各技能完成天数、定级记录）；月度小测与清空数据待后续。M2 开发侧验证见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
 
 ## 词表构建
 
@@ -21,7 +21,7 @@ M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF 
 ```powershell
 ..\.harmony-cli\bin\hvigorw.bat assembleHap --mode module -p product=default -p buildMode=debug --no-daemon
 node --experimental-strip-types --test entry/src/test/placement.test.mjs
-node --experimental-strip-types --test entry/src/test/srs.test.mjs entry/src/test/plan.test.mjs
+node --experimental-strip-types --test entry/src/test/srs.test.mjs entry/src/test/plan.test.mjs entry/src/test/stats.test.mjs
 ```
 
 调试签名配置位于本机 `build-profile.json5` 的 `signingConfigs`，该文件已在此工作区标记 `skip-worktree`。克隆后须在本机重新配置签名，绝不提交口令、证书、Profile、token 或私有签名配置。

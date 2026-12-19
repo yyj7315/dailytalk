@@ -1,9 +1,10 @@
 import { common } from '@kit.AbilityKit';
-import { DailyRepository, PlacementReport, ResourceRecord, WordRecord } from '../data/DailyRepository';
+import { AssessmentRecord, DailyRepository, PlacementReport, ResourceRecord, WordRecord } from '../data/DailyRepository';
 import { Level, PlacementWord, QuizQuestion, samplePlacement, estimateVocabulary,
   levelFromVocabulary, makeQuiz, finalLevel, dailyNewWords } from '../service/placement';
 import { WordProgress, Grade } from '../service/srs';
 import { PlanTask, PlanResource, PlanLog, buildTodayPlan, localDate } from '../service/plan';
+import { StudyStats, HeatCell, buildStudyStats, buildMonthHeatmap, chunkWeeks } from '../service/stats';
 import { AudioService, TtsInitState } from '../service/AudioService';
 
 const VOICE_DOWNLOADING_TIP = '正在下载英语语音包，完成后可发音…';
@@ -61,6 +62,23 @@ struct Index {
   @State levelFilter: string = 'all';
   @State resourceSearch: string = '';
   @State bookmarks: string[] = [];
+  @State viewYear: number = 2026;
+  @State viewMonth: number = 1;
+  @State monthTitle: string = '';
+  @State heatCells: HeatCell[] = [];
+  @State statStreak: number = 0;
+  @State statLongest: number = 0;
+  @State statStudyDays: number = 0;
+  @State statMinutes: number = 0;
+  @State statLearned: number = 0;
+  @State statMastered: number = 0;
+  @State statLearning: number = 0;
+  @State statDue: number = 0;
+  @State skillVocab: number = 0;
+  @State skillListening: number = 0;
+  @State skillSpeaking: number = 0;
+  @State skillReading: number = 0;
+  @State assessments: AssessmentRecord[] = [];
   private progressMap: Record<string, WordProgress> = {};
   private allLogs: PlanLog[] = [];
   private audio: AudioService = new AudioService();
@@ -81,6 +99,9 @@ struct Index {
       this.dailyMinutes = settings.dailyMinutes;
       this.currentLevel = settings.level;
       this.resources = this.repo.getResources();
+      const today = new Date();
+      this.viewYear = today.getFullYear();
+      this.viewMonth = today.getMonth() + 1;
       if (settings.level) await this.refreshToday();
       this.phase = settings.level ? 'home' : 'welcome';
     } catch (error) {
@@ -182,18 +203,87 @@ struct Index {
     this.todayLearned = plan.vocab.learned;
     this.vocabDone = plan.vocab.completed;
     this.completedCount = plan.completedCount;
-    this.streak = this.calculateStreak();
+    this.refreshStats();
   }
 
-  private calculateStreak(): number {
-    const dates = new Set(this.allLogs.map((log) => log.date));
-    const date = new Date();
-    if (!dates.has(localDate(date.getTime()))) date.setDate(date.getDate() - 1);
-    let count = 0;
-    while (dates.has(localDate(date.getTime()))) {
-      count++; date.setDate(date.getDate() - 1);
+  private refreshStats(): void {
+    const now = Date.now();
+    const stats: StudyStats = buildStudyStats(now, this.allLogs, this.progressMap);
+    this.streak = stats.streak;
+    this.statStreak = stats.streak;
+    this.statLongest = stats.longestStreak;
+    this.statStudyDays = stats.studyDays;
+    this.statMinutes = stats.totalMinutes;
+    this.statLearned = stats.learned;
+    this.statMastered = stats.mastered;
+    this.statLearning = stats.learning;
+    this.statDue = stats.due;
+    this.skillVocab = stats.skillDays.vocab;
+    this.skillListening = stats.skillDays.listening;
+    this.skillSpeaking = stats.skillDays.speaking;
+    this.skillReading = stats.skillDays.reading;
+    this.heatCells = buildMonthHeatmap(this.viewYear, this.viewMonth, now, stats.days);
+    this.monthTitle = this.viewYear + ' 年 ' + this.viewMonth + ' 月';
+  }
+
+  private async loadProgressTab(): Promise<void> {
+    try {
+      this.progressMap = await this.repo.getProgress();
+      this.allLogs = await this.repo.getLogs();
+      this.assessments = await this.repo.getAssessments();
+      this.refreshStats();
+    } catch (error) {
+      console.error('Load progress tab failed: ' + String(error));
     }
-    return count;
+  }
+
+  private changeMonth(delta: number): void {
+    let year = this.viewYear;
+    let month = this.viewMonth + delta;
+    if (month < 1) {
+      month = 12;
+      year--;
+    } else if (month > 12) {
+      month = 1;
+      year++;
+    }
+    this.viewYear = year;
+    this.viewMonth = month;
+    this.refreshStats();
+  }
+
+  private canGoNextMonth(): boolean {
+    const now = new Date();
+    return this.viewYear < now.getFullYear() ||
+      (this.viewYear === now.getFullYear() && this.viewMonth < now.getMonth() + 1);
+  }
+
+  private weeks(): HeatCell[][] {
+    return chunkWeeks(this.heatCells);
+  }
+
+  private heatColor(level: number): string {
+    if (level >= 4) return '#176381';
+    if (level === 3) return '#4E9FB6';
+    if (level === 2) return '#93C8D8';
+    if (level === 1) return '#CDE5EC';
+    return '#EEF3F6';
+  }
+
+  private heatTextColor(level: number): string {
+    return level >= 3 ? '#FFFFFF' : '#18364A';
+  }
+
+  private assessmentLabel(item: AssessmentRecord): string {
+    const date = localDate(item.finishedAt);
+    if (item.type === 'monthly') {
+      return date + ' · 月度小测 · 结果 ' + item.levelSuggested;
+    }
+    const finalLevel = item.externalLevel ? item.externalLevel : item.levelSuggested;
+    if (item.externalLevel && item.externalLevel !== item.levelSuggested) {
+      return date + ' · 定级评估 · 结果 ' + finalLevel + '（估测建议 ' + item.levelSuggested + '）';
+    }
+    return date + ' · 定级评估 · 结果 ' + finalLevel;
   }
 
   private async beginSession(): Promise<void> {
@@ -571,6 +661,115 @@ struct Index {
     }, (item: ResourceRecord) => item.id)
   }
 
+  @Builder
+  private statCell(value: string, label: string) {
+    Column({ space: 4 }) {
+      Text(value).fontSize(22).fontWeight(FontWeight.Bold).fontColor('#176381')
+      Text(label).fontSize(13).fontColor('#617483')
+    }.layoutWeight(1)
+  }
+
+  @Builder
+  private skillRow(label: string, value: number) {
+    Row({ space: 10 }) {
+      Text(label).width(44).fontSize(15).fontColor('#18364A')
+      Progress({ value: value, total: Math.max(1, this.statStudyDays) })
+        .layoutWeight(1).color('#176381')
+      Text(value + ' 天').width(50).fontSize(14).fontColor('#617483').textAlign(TextAlign.End)
+    }.width('100%')
+  }
+
+  @Builder
+  private progressView() {
+    this.heading('进度', '数据只保存在本机，按每日任务完成情况汇总')
+    Row({ space: 8 }) {
+      this.statCell(this.statStreak + ' 天', '连续学习')
+      this.statCell(this.statStudyDays + ' 天', '累计学习')
+      this.statCell(this.statMinutes + ' 分钟', '累计时长（约）')
+    }.padding(14).width('100%').backgroundColor('#F2F7F8').borderRadius(12)
+      .margin({ top: 8 })
+    Column({ space: 10 }) {
+      Row({ space: 8 }) {
+        Button('‹').width(44).height(40).fontSize(20).fontColor('#18364A')
+          .backgroundColor('#E8F4F7').onClick(() => { this.changeMonth(-1); })
+        Text(this.monthTitle).fontSize(19).fontWeight(FontWeight.Bold).fontColor('#18364A')
+          .layoutWeight(1).textAlign(TextAlign.Center)
+        Button('›').width(44).height(40).fontSize(20).fontColor('#18364A')
+          .backgroundColor('#E8F4F7').enabled(this.canGoNextMonth())
+          .onClick(() => { this.changeMonth(1); })
+      }.width('100%')
+      Row() {
+        ForEach(['一', '二', '三', '四', '五', '六', '日'], (day: string) => {
+          Text(day).fontSize(12).fontColor('#617483').layoutWeight(1).textAlign(TextAlign.Center)
+        })
+      }.width('100%')
+      ForEach(this.weeks(), (week: HeatCell[], weekIndex: number) => {
+        Row({ space: 4 }) {
+          ForEach(week, (cell: HeatCell, cellIndex: number) => {
+            Text(cell.inMonth ? String(cell.day) : '')
+              .fontSize(13).textAlign(TextAlign.Center)
+              .fontColor(this.heatTextColor(cell.level))
+              .fontWeight(cell.isToday ? FontWeight.Bold : FontWeight.Normal)
+              .width(36).height(36).padding(0)
+              .backgroundColor(cell.inMonth ? this.heatColor(cell.level) : '#00000000')
+              .borderRadius(7)
+              .border({ width: cell.isToday ? 2 : 0, color: '#18364A' })
+          }, (cell: HeatCell, cellIndex: number) =>
+            (cell.date ? cell.date : 'pad-' + cellIndex) + '-' + cell.level + (cell.isToday ? '-t' : ''))
+        }.width('100%').justifyContent(FlexAlign.SpaceBetween)
+      }, (week: HeatCell[], weekIndex: number) =>
+        this.viewYear + '-' + this.viewMonth + '-w' + weekIndex + '-' + (week[0].date ? week[0].date : 'pad'))
+      Row({ space: 5 }) {
+        Text('少').fontSize(12).fontColor('#617483')
+        ForEach([0, 1, 2, 3, 4], (level: number) => {
+          Text('').width(15).height(15).backgroundColor(this.heatColor(level)).borderRadius(3)
+        })
+        Text('多').fontSize(12).fontColor('#617483')
+        Text('每格为当天完成的任务数（0–4 项）').fontSize(12).fontColor('#617483')
+          .margin({ left: 6 })
+      }.width('100%')
+      Text('最长连续 ' + this.statLongest + ' 天').fontSize(14).fontColor('#617483')
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+
+    Column({ space: 10 }) {
+      Text('词汇掌握').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      Row({ space: 8 }) {
+        this.statCell(String(this.statLearned), '已学词')
+        this.statCell(String(this.statMastered), '已掌握')
+        this.statCell(String(this.statLearning), '学习中')
+        this.statCell(String(this.statDue), '今日到期')
+      }.width('100%')
+      Progress({ value: this.statMastered, total: Math.max(1, this.statLearned) })
+        .color('#176381').width('100%')
+      Text('已掌握 = 复习间隔达到 30 天及以上的词；到期词会排进今日词汇任务。')
+        .fontSize(13).fontColor('#617483')
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+
+    Column({ space: 10 }) {
+      Text('各技能累计完成天数').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      this.skillRow('词汇', this.skillVocab)
+      this.skillRow('听力', this.skillListening)
+      this.skillRow('口语', this.skillSpeaking)
+      this.skillRow('阅读', this.skillReading)
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+
+    Column({ space: 10 }) {
+      Text('定级与测评记录').fontSize(20).fontWeight(FontWeight.Bold).fontColor('#18364A')
+      if (this.assessments.length === 0) {
+        Text('暂无记录').fontSize(15).fontColor('#617483')
+      }
+      ForEach(this.assessments, (item: AssessmentRecord) => {
+        Text(this.assessmentLabel(item)).fontSize(15).fontColor('#18364A')
+      }, (item: AssessmentRecord) => item.type + '-' + item.finishedAt)
+      Text('完成首次月度小测后，这里还会显示月度报告历史。')
+        .fontSize(13).fontColor('#617483').margin({ top: 4 })
+    }.padding(14).width('100%').alignItems(HorizontalAlign.Start)
+      .backgroundColor('#F2F7F8').borderRadius(12)
+  }
+
   build() {
     Column() {
       if (this.phase === 'loading') {
@@ -716,9 +915,7 @@ struct Index {
               } else if (this.selectedTab === 1) {
                 this.resourceView()
               } else if (this.selectedTab === 2) {
-                this.heading('进度', '月度统计将在下一阶段开放')
-                Text('连续学习 ' + this.streak + ' 天').fontSize(18)
-                Text('今日完成 ' + this.completedCount + ' / 4').fontSize(18)
+                this.progressView()
               } else {
                 this.heading('我的', '本地学习设置')
                 Text('当前级别  ' + this.currentLevel).fontSize(21).fontColor('#176381')
@@ -735,7 +932,10 @@ struct Index {
             ForEach(this.tabs, (tab: string, index: number) => {
               Text(tab).fontSize(16).fontColor(this.selectedTab === index ? '#176381' : '#617483')
                 .layoutWeight(1).textAlign(TextAlign.Center)
-                .onClick(() => { this.selectedTab = index; })
+                .onClick(() => {
+                  this.selectedTab = index;
+                  if (index === 2) this.loadProgressTab();
+                })
             }, (tab: string) => tab)
           }.width('100%').height(58).backgroundColor('#F2F7F8')
         }.width('100%').height('100%')
