@@ -1,6 +1,6 @@
 # 日常英语 DailyTalk · M0 真机验证与收尾报告
 
-日期：2026-12-19。只执行 M0；未进入 M1，未发布，未发送华为工单。真机装机与四 Tab 冒烟完成；**13 个外链的真机浏览器验证未完成，资源池仍不能验收**。
+日期：2026-12-19。只执行 M0；未进入 M1，未发布，未发送华为工单。真机装机、四 Tab 冒烟与 13 条外链的真机系统浏览器实测均已完成：13 条中 10 条可加载、1 条人机校验拦截（News in Levels）、1 条安全验证（YouGlish）、1 条未确认（VOA 仍在加载，待复测）。资源池已按实测结果回写，但「每技能每级别 2 主 2 备」的覆盖仍未凑齐，见 §4。
 
 ## 1. 设备与签名构建
 
@@ -27,33 +27,41 @@
 
 最后点击「今日」返回首页。`hdc shell hidumper -e --list com.yongjie.dailytalk -n 10` 返回 `no records found.`，表示查询的异常退出列表没有记录。读取 `/data/log/faultlog/faultlogger` 被系统拒绝（`Permission denied`），不能声称所有日志均已核查。
 
-## 3. 系统浏览器外链验证
+## 3. 真机系统浏览器外链实测
 
-`bm dump -a` 找到系统浏览器 `com.huawei.hmos.browser`。向执行环境提交带 URL 的 `hdc shell aa start ... -U <url>` 命令时，命令在启动前被策略拒绝，**没有在真机打开任何目标 URL，也没有浏览器截图**。不带 URL 的隐式启动返回 `10103101 Failed to find a matching application`。下表真机结果均为 `uncertain / 未测`，截图为无；此前本机 HTTP 结果不能当作真机结论。`resources.json` 暂保留本机直连探测状态及「未进行真机浏览器验证」注记，不虚构真机可达性。
+方法：在真机上通过 `hdc shell aa start -a MainAbility -b com.huawei.hmos.browser -U <url>` 逐条用系统浏览器（`com.huawei.hmos.browser`，MainAbility）打开，等待 10–22 秒后 `snapshot_display` 截图并 `file recv` 到 `artifacts/links/`，按截图实际画面判定。测试时手机为双卡 5G + Wi-Fi 正常联网，未开代理。每次自动化打开后页面中部都会出现系统「暂无可用打开方式」弹窗（系统级提示，不影响页面在后方加载，实机手动点击网址时不一定出现）。截图均为 1316 × 2832。
 
-| 不同 URL | 既有本机直连 | 真机结果 | 真机关键内容 | 截图 |
-|---|---|---|---|---|
-| https://elllo.org/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://www.esl-lab.com/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://breakingnewsenglish.com/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://learnenglish.britishcouncil.org/free-resources | 超时 | uncertain／未测 | 未打开 | 无 |
-| https://www.bbc.co.uk/learningenglish/english/features/6-minute-english | 超时 | uncertain／未测 | 未打开 | 无 |
-| https://learningenglish.voanews.com/ | 超时 | uncertain／未测 | 未打开 | 无 |
-| https://www.newsinlevels.com/ | HTTP 403 | uncertain／未测 | 未打开，403 成因未定 | 无 |
-| https://www.bbc.co.uk/learningenglish/english/features/pronunciation | 超时 | uncertain／未测 | 未打开 | 无 |
-| https://dictionary.cambridge.org/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://youglish.com/ | HTTP 403 | uncertain／未测 | 未打开，403 成因未定 | 无 |
-| https://www.efset.org/ef-set-50/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://www.efset.org/quick-check/ | HTTP 200 | uncertain／未测 | 未打开 | 无 |
-| https://learnenglish.britishcouncil.org/ | 超时 | uncertain／未测 | 未打开 | 无 |
+| 不同 URL | 真机结论 | 真机看到的关键内容 | 截图（`artifacts/links/`） |
+|---|---|---|---|
+| https://elllo.org/ | reachable | ELLLO 首页正常加载，可见 A1–C1 分级入口 | `elllo.jpeg` |
+| https://www.esl-lab.com/ | reachable | 首页正常加载，可见 ESL Cyber Listening Lab 内容 | `esllab.jpeg` |
+| https://breakingnewsenglish.com/ | reachable | 首页正常加载，可见最新分级课程列表 | `bne.jpeg` |
+| https://learnenglish.britishcouncil.org/free-resources | reachable | British Council 页面加载，首屏为 Cookie 提示 | `bc-free.jpeg` |
+| https://learnenglish.britishcouncil.org/ | reachable | British Council 首页加载，首屏为 Cookie 提示 | `bchome.jpeg` |
+| https://www.bbc.co.uk/learningenglish/english/features/6-minute-english | blocked | 两次实测（10s / 22s）均提示「网络连接不稳定，请点击屏幕重试」，未加载出页面 | `bbc6min.jpeg` |
+| https://www.bbc.co.uk/learningenglish/english/features/pronunciation | blocked | 长时间停留在「页面内容较多，正在为您努力加载」，未加载出页面 | `bbcpron.jpeg` |
+| https://learningenglish.voanews.com/ | uncertain | 首次 10s 仍在「页面内容较多，正在为您努力加载」；之后手机自动锁屏，无法继续复测 | `voa.jpeg`（首测时为加载页，后次截图被锁屏覆盖，需复测重拍） |
+| https://www.newsinlevels.com/ | challenge | Cloudflare「Quick security check / We are seeing unusual automated traffic」拦截页，未进入正文 | `newsinlevels.jpeg` |
+| https://dictionary.cambridge.org/ | reachable | 页面加载，首屏为隐私/Cookie 同意弹层 | `cambridge.jpeg` |
+| https://youglish.com/ | challenge | 「正在进行安全验证」，未进入正文 | `youglish.jpeg` |
+| https://www.efset.org/ef-set-50/ | reachable | EF SET 测试介绍页加载 | `efset50.jpeg` |
+| https://www.efset.org/quick-check/ | reachable | EF SET English practice test 介绍页加载 | `efsetquick.jpeg` |
 
-原 `tools/check_links.py` 对 17 条资源记录对应的 13 个 URL 禁用 Python 环境代理做 15 秒 GET；本机 `verified` 只表示 HTTP 正常响应，`blocked` 表示超时，`untested` 表示 403。本轮未核查手机代理或网络状态。`artifacts/links/` 没有可据以判读的外链截图。
+与桌面直连探测的差异：British Council 全系列与 EF SET 在手机 5G 下可加载（桌面直连此前超时）；BBC 两页在手机上同样不可达；VOA 未确认。`resources.json` 中 `reachability` 现取值 `reachable / blocked / challenge / uncertain`，`verifiedAt` 均为 `2026-12-19`，note 记录真机实测日期与所见。此前 `tools/check_links.py` 的桌面 HTTP 结果仅留作过程记录，不再作为主备依据。
 
-## 4. 资源池缺口与候选来源
+## 4. 资源池覆盖与缺口
 
-计划要求每个「技能 × A1/A2/B1/B2」组至少 **2 主 + 2 备**。此前按本机探测列为 primary 的 6 条记录已暂降为 backup，并注明真机未测；当前没有真机验证可用的主用入口。听力的本机超时来源、阅读 B2 的单一来源、口语的来源不足、查词和定级主备数量不足都仍是缺口。没有以重复条目或未经真机实测的候选凑数。
+计划要求每个「技能 × A1/A2/B1/B2」组至少 **2 主 + 2 备**。按真机实测结果已把可加载的入口恢复为 primary、不可加载/被拦截的保持 backup，现状：
 
-后续可调查的候选来源：[ELLLO 分级课程](https://www.elllo.org/levels/)可评估听力及跟读，[ELLLO 短文听读](https://elllo.org/how/how-to-1-use-elllo.html)可评估阅读，[ReadTheory](https://readtheory.org/)可评估分级阅读。这些仅是网站资料提示，**本次均未在真机实测，不写入资源池，也不计入主备覆盖**。
+| 技能 | 主用（reachable） | 备选 | 结论 |
+|---|---|---|---|
+| 听力 | ELLLO、ESL Lab、Breaking News English、British Council free-resources（均 A1–B2） | BBC 6 Minute English（B1–B2，blocked）、VOA（A2–B1，uncertain） | 主用满足 2+；备选 B1–B2 有 2 条但均不可达，A1/A2 无可用备选 → 缺口 |
+| 阅读 | Breaking News English、British Council free-resources（均 A1–B2） | News in Levels（A1–B1，challenge） | B2 无备选，A1–B1 仅 1 条且被拦截 → 缺口 |
+| 口语 | ELLLO、British Council free-resources（均 A1–B2） | BBC Pronunciation（A2–B2，blocked） | A1 无备选，A2–B2 仅 1 条且不可达 → 缺口 |
+| 查词 | Cambridge Dictionary（A1–B2） | YouGlish（A2–B2，challenge） | 仅 1 主 1 备（B2 无备选）→ 缺口 |
+| 定级 | EF SET 50、EF SET Quick Check、British Council 首页（均 A1–B2） | — | 主用满足；无备选 → 缺口 |
+
+没有用重复条目或未实测链接凑数。后续需补测并纳入的候选（仅在报告中提议，**未写入 `resources.json`、未实测**）：听力/口语 A1 级的 ELLLO 分级课程页与 British Council 分级筛选页直达链接；阅读 B2 的 ReadTheory、British Council 分级阅读直达链接；查词备选的 Merriam-Webster / Oxford Learner's Dictionaries；定级备选的剑桥英语测试页。补齐前，M1 的「推荐资源」先只用已 reachable 的入口。
 
 ## 5. GitHub、签名与咨询
 
@@ -76,8 +84,9 @@
 
 ## 6. 遗留事项
 
-1. 在真机系统浏览器逐条打开上述 13 个 URL，等待加载、保存截图并据实际画面判定 reachable／blocked／challenge／uncertain；随后回写 `resources.json` 的日期、真机注记和主备角色。
-2. 补齐每个「技能 × 级别」的 2 主 + 2 备，候选必须先实测可达，缺口保持真实。
+1. 解锁手机后复测 VOA（`learningenglish.voanews.com`），补回真实截图并更新 `resources.json` 的 reachability；同样复测 News in Levels 与 YouGlish，确认「正常人工点击」是否仍被拦截。
+2. 按 §4 列表补测候选入口，补齐每个「技能 × 级别」的 2 主 + 2 备，缺口保持真实。
 3. 华为类目／资质问题待阿杰决定是否咨询；本次没有发送工单。
+4. 发布（应用市场上架）尚未开始：当前仅是 M0 占位工程，需先完成 M1–M3 功能、M4 真机回归与上架准备（正式发布证书/Profile、隐私政策、软著、APP 备案、应用市场素材），再进入 M5 提审。
 
 M0 到此停止，等待阿杰验收后再决定后续工作。

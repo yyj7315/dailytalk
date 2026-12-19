@@ -17,11 +17,11 @@
       "盲听一遍",
       "查看文本再听并自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "listening",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站；国内可达性以本次探测为准。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "课程位于第三方网站。 真机系统浏览器实测 2026-12-19：首页正常加载，可见 A1–C1 分级入口。"
   },
   {
     "id": "listening-esl-lab",
@@ -41,11 +41,11 @@
       "先听后看题",
       "重听并自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "listening",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://www.esl-lab.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "课程位于第三方网站。 真机系统浏览器实测 2026-12-19：首页正常加载，可见 ESL Cyber Listening Lab 内容。"
   },
   {
     "id": "listening-breaking-news",
@@ -65,11 +65,11 @@
       "听音频抓大意",
       "查看文本再听"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "listening",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "新闻题材；选择日常话题。 真机系统浏览器实测 2026-12-19：首页正常加载，可见最新分级课程列表。"
   },
   {
     "id": "listening-british-council",
@@ -89,11 +89,11 @@
       "先听后看文本",
       "完成自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "listening",
-    "reachability": "blocked",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "部分内容可能需要免费注册。 本机直连失败：TimeoutError: The read operation timed out。未进行真机浏览器验证。"
+    "note": "部分内容可能需要免费注册。 真机系统浏览器实测 2026-12-19：free-resources 页面正常加载，首屏有 Cookie 提示。"
   },
   {
     "id": "listening-bbc",
@@ -115,7 +115,7 @@
     "fallbackGroup": "listening",
     "reachability": "blocked",
     "verifiedAt": "2026-12-19",
-    "note": "国内可达性存疑；仅作备选。 本机直连失败：URLError: <urlopen error timed out>。未进行真机浏览器验证。"
+    "note": "国内可达性存疑；仅作备选。 真机系统浏览器实测 2026-12-19：提示「网络连接不稳定，请点击屏幕重试」，未加载出页面。"
   },
   {
     "id": "listening-voa",
@@ -135,9 +135,9 @@
     ],
     "role": "backup",
     "fallbackGroup": "listening",
-    "reachability": "blocked",
+    "reachability": "uncertain",
     "verifiedAt": "2026-12-19",
-    "note": "国内可达性存疑；仅作备选。 本机直连失败：URLError: <urlopen error timed out>。未进行真机浏览器验证。"
+    "note": "国内可达性存疑；仅作备选。 真机系统浏览器实测 2026-12-19：等待约 10 秒仍显示「页面内容较多，正在为您努力加载」，未确认加载成功；需解锁手机后复测。"
   },
   {
     "id": "reading-british-council",
@@ -157,11 +157,11 @@
       "通读抓大意",
       "记录生词并自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "reading",
-    "reachability": "blocked",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "部分内容可能需要免费注册。 本机直连失败：TimeoutError: The read operation timed out。未进行真机浏览器验证。"
+    "note": "部分内容可能需要免费注册。 真机系统浏览器实测 2026-12-19：free-resources 页面正常加载，首屏有 Cookie 提示。"
   },
   {
     "id": "reading-breaking-news",
@@ -181,11 +181,11 @@
       "通读抓大意",
       "记录生词并自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "reading",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "新闻题材；选择日常话题。 本机直连 HTTP 200；最终地址 https://breakingnewsenglish.com/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "新闻题材；选择日常话题。 真机系统浏览器实测 2026-12-19：首页正常加载，可见分级文章入口。"
   },
   {
     "id": "reading-news-in-levels",
@@ -206,9 +206,9 @@
     ],
     "role": "backup",
     "fallbackGroup": "reading",
-    "reachability": "untested",
+    "reachability": "challenge",
     "verifiedAt": "2026-12-19",
-    "note": "自动访问可能出现人机校验；仅作备选。 本机直连 HTTP 403；可能有人机校验或访问限制。未进行真机浏览器验证。"
+    "note": "可能出现人机校验；仅作备选。 真机系统浏览器实测 2026-12-19：出现 Cloudflare「Quick security check」拦截页，未进入正文。"
   },
   {
     "id": "speaking-british-council",
@@ -228,11 +228,11 @@
       "听示范并跟读",
       "录音回放后自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "speaking",
-    "reachability": "blocked",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "部分内容可能需要免费注册。 本机直连失败：TimeoutError: The read operation timed out。未进行真机浏览器验证。"
+    "note": "部分内容可能需要免费注册。 真机系统浏览器实测 2026-12-19：free-resources 页面正常加载，首屏有 Cookie 提示。"
   },
   {
     "id": "speaking-elllo",
@@ -252,11 +252,11 @@
       "跟读三句",
       "录音回放后自评"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "speaking",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "课程位于第三方网站。 本机直连 HTTP 200；最终地址 https://elllo.org/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "课程位于第三方网站。 真机系统浏览器实测 2026-12-19：首页正常加载。"
   },
   {
     "id": "speaking-bbc-pronunciation",
@@ -279,7 +279,7 @@
     "fallbackGroup": "speaking",
     "reachability": "blocked",
     "verifiedAt": "2026-12-19",
-    "note": "国内可达性存疑；仅作备选。 本机直连失败：URLError: <urlopen error timed out>。未进行真机浏览器验证。"
+    "note": "国内可达性存疑；仅作备选。 真机系统浏览器实测 2026-12-19：长时间停留在加载提示，未加载出页面。"
   },
   {
     "id": "dictionary-cambridge",
@@ -298,11 +298,11 @@
       "搜索单词",
       "查看释义、例句和发音"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "dictionary",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "查词工具；第三方内容版权归原站。 本机直连 HTTP 200；最终地址 https://dictionary.cambridge.org/。未进行真机浏览器验证。"
+    "note": "查词工具；第三方内容版权归原站。 真机系统浏览器实测 2026-12-19：页面加载，首屏为隐私/Cookie 同意弹层。"
   },
   {
     "id": "dictionary-youglish",
@@ -322,9 +322,9 @@
     ],
     "role": "backup",
     "fallbackGroup": "dictionary",
-    "reachability": "untested",
+    "reachability": "challenge",
     "verifiedAt": "2026-12-19",
-    "note": "查词工具；国内可达性待实测。 本机直连 HTTP 403；可能有人机校验或访问限制。未进行真机浏览器验证。"
+    "note": "查词工具。 真机系统浏览器实测 2026-12-19：显示「正在进行安全验证」，未进入正文。"
   },
   {
     "id": "placement-ef-set-50",
@@ -343,11 +343,11 @@
       "在原站完成免费测试",
       "将 CEFR 结果填回应用"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "placement",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "外部校准；测试在第三方网站完成。 本机直连 HTTP 200；最终地址 https://www.efset.org/ef-set-50/。未进行真机浏览器验证。 真机浏览器尚未实测，暂不列为主用。"
+    "note": "外部校准；测试在第三方网站完成。 真机系统浏览器实测 2026-12-19：页面加载，可见 EF SET 测试介绍。"
   },
   {
     "id": "placement-ef-quick",
@@ -366,11 +366,11 @@
       "在原站完成简短测试",
       "自行参考结果"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "placement",
-    "reachability": "verified",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "可选练习版。 本机直连 HTTP 200；最终地址 https://www.efset.org/quick-check/。未进行真机浏览器验证。"
+    "note": "可选练习版。 真机系统浏览器实测 2026-12-19：页面加载，可见 English practice test 介绍。"
   },
   {
     "id": "placement-british-council",
@@ -390,10 +390,10 @@
       "完成等级测试",
       "将结果填回应用"
     ],
-    "role": "backup",
+    "role": "primary",
     "fallbackGroup": "placement",
-    "reachability": "blocked",
+    "reachability": "reachable",
     "verifiedAt": "2026-12-19",
-    "note": "可能需要免费注册。 本机直连失败：TimeoutError: The read operation timed out。未进行真机浏览器验证。"
+    "note": "可能需要免费注册。 真机系统浏览器实测 2026-12-19：首页正常加载，首屏有 Cookie 提示。"
   }
 ]
