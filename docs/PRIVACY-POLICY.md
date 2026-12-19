@@ -2,6 +2,8 @@
 
 生效日期：2026-12-19
 
+在线版本（排版页）：<https://dailytalk-privacy.app.workbuddy.host/?sharecode=NNE4DHENO2>
+
 日常英语 DailyTalk（包名 `com.yongjie.dailytalk`）是一款纯本地的成人日常英语自学辅助工具。本政策说明应用如何处理你的信息。
 
 ## 1. 我们收集什么
@@ -43,4 +45,7 @@
 
 ## 8. 政策更新与联系
 
-隐私政策更新会在应用内与开源仓库公布，重大变更会随应用版本说明提示。如有疑问，请通过 GitHub 仓库 <https://github.com/yyj7315/dailytalk/issues> 联系开发者。
+隐私政策更新会在本页面、应用内与开源仓库公布，重大变更会随应用版本说明提示。如有疑问，请通过以下方式联系开发者：
+
+- 联系邮箱：<88968851@qq.com>
+- GitHub Issues：<https://github.com/yyj7315/dailytalk/issues>
