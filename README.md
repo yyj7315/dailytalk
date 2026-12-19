@@ -4,7 +4,7 @@
 
 ## 功能状态
 
-M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M3 完成：进度页统计（连续学习天数、月历热力图、累计时长、词汇掌握度、各技能完成天数、定级记录）+ 月度小测与月报（30 天周期、词汇 20 题、听力/阅读自检与口语自评、加权综合分、升级/保持/巩固建议、历史月报、升级建议确认后切级别与词带）+ 隐私政策/来源声明页 + 清空本机数据。M3 记录见 [docs/M3-REPORT.md](docs/M3-REPORT.md)，隐私政策见 [docs/PRIVACY-POLICY.md](docs/PRIVACY-POLICY.md)；M2 记录见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
+M1 已验收：首次引导、每日时长、离线 5,000 词定级、可选 EF SET 校准与四 Tab。M2 增加每日四项计划、词汇 SRS、听力/阅读/口语自评打卡、应用内口语练习提示与本机录音回放、按级别轮换的第三方资源库及收藏。M3 完成：进度页统计（连续学习天数、月历热力图、累计时长、词汇掌握度、各技能完成天数、定级记录）+ 月度小测与月报（30 天周期、词汇 20 题、听力/阅读自检与口语自评、加权综合分、升级/保持/巩固建议、历史月报、升级建议确认后切级别与词带）+ 隐私政策/来源声明页 + 清空本机数据。M3 记录见 [docs/M3-REPORT.md](docs/M3-REPORT.md)，隐私政策见 [docs/PRIVACY-POLICY.md](docs/PRIVACY-POLICY.md)（在线公开页：<https://dailytalk-privacy.app.workbuddy.host/?sharecode=NNE4DHENO2>）；M2 记录见 [docs/M2-REPORT.md](docs/M2-REPORT.md)；M1 记录见 [docs/M1-REPORT.md](docs/M1-REPORT.md)。
 
 ## 词表构建
 
