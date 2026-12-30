@@ -130,16 +130,23 @@ export class DailyRepository {
     let existing = 0;
     if (result.goToFirstRow()) existing = result.getLong(result.getColumnIndex('total'));
     result.close();
-    // Every insert is asynchronous. The loading page remains responsive and a failed
-    // import can safely resume on next launch because word ids are stable.
+    // Each statement commits one batch. Stable ids make retries safe after interruption.
     if (existing < this.words.length) {
-      for (let index = 0; index < this.words.length; index++) {
-        const word = this.words[index];
+      const batchSize: number = 50;
+      for (let start = 0; start < this.words.length; start += batchSize) {
+        const end: number = Math.min(start + batchSize, this.words.length);
+        const rows: string[] = [];
+        const values: relationalStore.ValueType[] = [];
+        for (let index = start; index < end; index++) {
+          const word: WordRecord = this.words[index];
+          rows.push('(?,?,?,?,?,?,?,?,?,?,?,?)');
+          values.push(word.rank, word.word, word.phonetic, word.translation, word.pos, word.rank,
+            word.band, word.spoken ? 1 : 0, word.bnc, word.frq, word.oxford, word.collins);
+        }
         await this.store.executeSql(
-          'INSERT OR IGNORE INTO words (id,word,phonetic,translation,pos,rank,band,spoken,bnc,frq,oxford,collins) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
-          [word.rank, word.word, word.phonetic, word.translation, word.pos, word.rank,
-            word.band, word.spoken ? 1 : 0, word.bnc, word.frq, word.oxford, word.collins]);
-        if ((index + 1) % 100 === 0) onProgress(index + 1);
+          'INSERT OR IGNORE INTO words (id,word,phonetic,translation,pos,rank,band,spoken,bnc,frq,oxford,collins) VALUES ' +
+          rows.join(','), values);
+        if (end % 100 === 0) onProgress(end);
       }
     }
     const check = await this.store.querySql('SELECT COUNT(*) AS total FROM words');

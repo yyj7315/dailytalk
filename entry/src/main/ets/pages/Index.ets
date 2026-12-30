@@ -126,6 +126,8 @@ struct Index {
   @State confirmClear: boolean = false;
   private progressMap: Record<string, WordProgress> = {};
   private allLogs: PlanLog[] = [];
+  @State recordingBusy: boolean = false;
+  private pageVisible: boolean = true;
   private audio: AudioService = new AudioService();
   private tabs: string[] = ['今日', '资源', '进度', '我的'];
 
@@ -137,6 +139,7 @@ struct Index {
     }
   }
   onPageShow(): void {
+    this.pageVisible = true;
     // Coming back from background (or another app) may cross midnight or a
     // monthly due date; refresh the today card and progress tab in place.
     if (this.phase === 'home' && this.repo.getSettings().level) {
@@ -145,6 +148,8 @@ struct Index {
     }
   }
   onPageHide(): void {
+    this.pageVisible = false;
+    this.audio.cancelPendingStart();
     if (this.isRecording) this.audio.stop().then(() => {
       this.isRecording = false; this.hasRecording = true;
     }).catch((error: Error) => { console.error('Stop background recording failed: ' + String(error)); });
@@ -484,6 +489,7 @@ struct Index {
 
   private async submitMonthly(): Promise<void> {
     try {
+      this.audio.cancelPendingStart();
       if (this.isRecording) { await this.audio.stop(); this.isRecording = false; this.hasRecording = true; }
       await this.audio.deleteRecording();
       this.hasRecording = false;
@@ -560,6 +566,7 @@ struct Index {
 
   private async clearAllData(): Promise<void> {
     try {
+      this.audio.cancelPendingStart();
       if (this.isRecording) { await this.audio.stop(); this.isRecording = false; }
       await this.audio.deleteRecording();
       await this.repo.clearAllData();
@@ -667,6 +674,7 @@ struct Index {
       this.linkMessage = OFFLINE_LINK_TIP;
       return;
     }
+    this.audio.cancelPendingStart();
     if (this.isRecording) {
       await this.audio.stop(); this.isRecording = false; this.hasRecording = true;
     }
@@ -676,6 +684,7 @@ struct Index {
   }
   private async submitTask(): Promise<void> {
     try {
+      this.audio.cancelPendingStart();
       let value = this.rating;
       let note = '';
       if (this.task.skill === 'reading') note = '生词数：' + this.unknownCount;
@@ -689,18 +698,34 @@ struct Index {
     } catch (error) { this.audioMessage = '保存打卡失败：' + String(error); }
   }
   private async recordAction(): Promise<void> {
+    if (this.recordingBusy) return;
+    this.recordingBusy = true;
     try {
       if (this.isRecording) {
         await this.audio.stop(); this.isRecording = false; this.hasRecording = true;
         this.audioMessage = '录音已保存在本机，可回放或重录';
       } else {
         if (this.micDenied) { this.audioMessage = '麦克风未授权，可跳过录音直接自评'; return; }
+        const startPhase = this.phase;
         const allowed = await this.audio.requestMicrophone(getContext(this) as common.UIAbilityContext);
         if (!allowed) { this.micDenied = true; this.audioMessage = '麦克风未授权，可跳过录音直接自评'; return; }
-        await this.audio.start(getContext(this) as common.UIAbilityContext);
+        if (!this.pageVisible || this.phase !== startPhase) {
+          this.isRecording = false;
+          return;
+        }
+        const startedPath = await this.audio.start(getContext(this) as common.UIAbilityContext);
+        if (!startedPath || !this.pageVisible || this.phase !== startPhase) {
+          if (startedPath) {
+            await this.audio.stop();
+            await this.audio.deleteRecording();
+          }
+          this.isRecording = false;
+          return;
+        }
         this.isRecording = true; this.hasRecording = false; this.audioMessage = '正在录音';
       }
     } catch (error) { this.isRecording = false; this.audioMessage = '录音失败：' + String(error); }
+    finally { this.recordingBusy = false; }
   }
   private filteredResources(): ResourceRecord[] {
     const query = this.resourceSearch.toLowerCase();
@@ -1135,13 +1160,13 @@ struct Index {
           Button(this.isRecording ? '停止录音' : '开始录音 / 重录').width('100%')
             .onClick(() => { this.recordAction(); })
           if (this.hasRecording) {
-            Button('回放录音').onClick(async () => {
+            Button('回放录音').enabled(!this.recordingBusy).onClick(async () => {
               this.audioMessage = '正在回放…';
               const ok = await this.audio.play(() => { this.audioMessage = '回放结束，可重录或自评'; });
               if (ok) this.audioMessage = '正在回放录音（仅本机）';
               else this.audioMessage = '回放失败，请重录后再试';
             })
-            Button('删除本次录音').onClick(async () => {
+            Button('删除本次录音').enabled(!this.recordingBusy).onClick(async () => {
               try { await this.audio.deleteRecording(); }
               catch (error) { console.error('Delete recording failed: ' + String(error)); }
               this.hasRecording = false;
@@ -1180,9 +1205,10 @@ struct Index {
         }
         if (this.audioMessage) Text(this.audioMessage).fontSize(14).fontColor('#A45B3D')
         Button('提交打卡').width('100%').height(55).backgroundColor('#176381')
-          .enabled(this.task.skill === 'speaking' || this.rating.length > 0)
+          .enabled(!this.recordingBusy && (this.task.skill === 'speaking' || this.rating.length > 0))
           .onClick(() => { this.submitTask(); })
         Button('返回今日').width('100%').onClick(async () => {
+          this.audio.cancelPendingStart();
           if (this.isRecording) { await this.audio.stop(); this.isRecording = false; this.hasRecording = true; }
           this.phase = 'home'; this.refreshToday();
         })
@@ -1463,12 +1489,12 @@ struct Index {
         Button(this.isRecording ? '停止录音' : (this.hasRecording ? '重新录音' : '开始录音（30–60 秒）'))
           .width('100%').onClick(() => { this.recordAction(); })
         if (this.hasRecording) {
-          Button('回放录音').onClick(async () => {
+          Button('回放录音').enabled(!this.recordingBusy).onClick(async () => {
             this.audioMessage = '正在回放…';
             const ok = await this.audio.play(() => { this.audioMessage = '回放结束，可重录或自评'; });
             if (ok) this.audioMessage = '正在回放录音（仅本机）'; else this.audioMessage = '回放失败，请重录后再试';
           })
-          Button('删除录音').onClick(async () => {
+          Button('删除录音').enabled(!this.recordingBusy).onClick(async () => {
             try { await this.audio.deleteRecording(); }
             catch (error) { console.error('Delete monthly recording failed: ' + String(error)); }
             this.hasRecording = false;
@@ -1499,12 +1525,13 @@ struct Index {
         }
         if (this.mMessage) Text(this.mMessage).fontSize(14).fontColor('#A45B3D')
         Button('生成月度报告').width('100%').height(55).backgroundColor('#176381')
-          .enabled(this.mListeningRating.length > 0 && this.mReadingRating.length > 0)
+          .enabled(!this.recordingBusy && this.mListeningRating.length > 0 && this.mReadingRating.length > 0)
           .onClick(() => { this.submitMonthly(); })
         if (this.mListeningRating.length === 0 || this.mReadingRating.length === 0) {
           Text('请先完成听力和阅读自评').fontSize(13).fontColor('#617483')
         }
         Button('放弃本次小测').width('100%').onClick(async () => {
+          this.audio.cancelPendingStart();
           if (this.isRecording) { await this.audio.stop(); this.isRecording = false; }
           await this.audio.deleteRecording();
           this.hasRecording = false;

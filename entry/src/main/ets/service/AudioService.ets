@@ -19,6 +19,7 @@ export class AudioService {
   private recordingFile: string = '';
   private fd: number = -1;
   private playbackFd: number = -1;
+  private startToken: number = 0;
   private ttsFailure: (() => void) | null = null;
   private ttsPending: Promise<boolean> | null = null;
 
@@ -153,45 +154,88 @@ export class AudioService {
       this.playbackFd = -1;
     }
   }
-  private sweepStaleRecordings(filesDir: string): void {
+  private async sweepStaleRecordings(filesDir: string): Promise<void> {
     try {
-      const names = fileIo.listFileSync(filesDir);
+      const names: string[] = await fileIo.listFile(filesDir);
       for (const name of names) {
         if (name.startsWith('practice-') && name.endsWith('.m4a')) {
-          try { fileIo.unlinkSync(filesDir + '/' + name); } catch (_) {}
+          try { await fileIo.unlink(filesDir + '/' + name); } catch (_) {}
         }
       }
     } catch (error) { console.error('Recording sweep failed: ' + String(error)); }
   }
+  cancelPendingStart(): void {
+    this.startToken++;
+  }
+  private async cleanupAbortedStart(recorder: media.AVRecorder | null, fd: number, path: string): Promise<void> {
+    if (recorder) {
+      try { await recorder.stop(); } catch (_) {}
+      try { await recorder.release(); } catch (_) {}
+      if (this.recorder === recorder) this.recorder = null;
+    }
+    if (fd >= 0) {
+      if (this.fd === fd) {
+        this.closeRecorderFd();
+      } else {
+        try { fileIo.closeSync(fd); } catch (_) {}
+      }
+    }
+    if (path) {
+      if (this.recordingFile === path) this.recordingFile = '';
+      try { await fileIo.unlink(path); } catch (_) {}
+    }
+  }
   async start(context: common.UIAbilityContext): Promise<string> {
-    await this.deleteRecording();
-    this.sweepStaleRecordings(context.filesDir);
-    this.recordingFile = context.filesDir + '/practice-' + Date.now() + '.m4a';
-    const file = fileIo.openSync(this.recordingFile,
+    const token: number = ++this.startToken;
+    await this.deleteRecordingInternal(false);
+    if (token !== this.startToken) return '';
+    await this.sweepStaleRecordings(context.filesDir);
+    if (token !== this.startToken) return '';
+    const recordingFile: string = context.filesDir + '/practice-' + Date.now() + '.m4a';
+    const file: fileIo.File = await fileIo.open(recordingFile,
       fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC);
+    if (token !== this.startToken) {
+      await this.cleanupAbortedStart(null, file.fd, recordingFile);
+      return '';
+    }
+    this.recordingFile = recordingFile;
     this.fd = file.fd;
+    let createdRecorder: media.AVRecorder | null = null;
     try {
-      this.recorder = await media.createAVRecorder();
-      await this.recorder.prepare({ audioSourceType: media.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
+      createdRecorder = await media.createAVRecorder();
+      if (token !== this.startToken) {
+        await this.cleanupAbortedStart(createdRecorder, file.fd, recordingFile);
+        return '';
+      }
+      this.recorder = createdRecorder;
+      await createdRecorder.prepare({ audioSourceType: media.AudioSourceType.AUDIO_SOURCE_TYPE_MIC,
         profile: { audioBitrate: 64000, audioChannels: 1, audioCodec: media.CodecMimeType.AUDIO_AAC,
           audioSampleRate: 44100, fileFormat: media.ContainerFormatType.CFT_MPEG_4A },
         url: 'fd://' + this.fd });
-      await this.recorder.start();
+      if (token !== this.startToken) {
+        await this.cleanupAbortedStart(createdRecorder, file.fd, recordingFile);
+        return '';
+      }
+      await createdRecorder.start();
+      if (token !== this.startToken) {
+        await this.cleanupAbortedStart(createdRecorder, file.fd, recordingFile);
+        return '';
+      }
       return this.recordingFile;
     } catch (error) {
-      if (this.recorder) { try { await this.recorder.release(); } catch (_) {} this.recorder = null; }
-      this.closeRecorderFd();
-      await this.deleteRecording();
+      await this.cleanupAbortedStart(createdRecorder ?? this.recorder, this.fd, this.recordingFile || recordingFile);
       throw new Error(String(error));
     }
   }
   async stop(): Promise<string> {
+    this.startToken++;
     if (!this.recorder) return this.recordingFile;
+    const rec = this.recorder;
+    this.recorder = null;
     try {
-      await this.recorder.stop();
-      await this.recorder.release();
+      await rec.stop();
+      await rec.release();
     } finally {
-      this.recorder = null;
       this.closeRecorderFd();
     }
     return this.recordingFile;
@@ -246,9 +290,18 @@ export class AudioService {
     } catch (error) { console.error('Recording playback failed: ' + String(error)); return false; }
   }
   async deleteRecording(): Promise<void> {
+    await this.deleteRecordingInternal(true);
+  }
+  private async deleteRecordingInternal(invalidateStart: boolean): Promise<void> {
+    if (invalidateStart) {
+      this.startToken++;
+    }
     if (this.recorder) {
-      try { await this.stop(); } catch (_) {}
+      const rec = this.recorder;
       this.recorder = null;
+      try { await rec.stop(); } catch (_) {}
+      try { await rec.release(); } catch (_) {}
+      this.closeRecorderFd();
     }
     if (this.player) {
       try { await this.player.release(); } catch (_) {}
@@ -256,8 +309,9 @@ export class AudioService {
     }
     this.closePlaybackFd();
     if (this.recordingFile) {
-      try { fileIo.unlinkSync(this.recordingFile); } catch (_) {}
+      const recordingFile: string = this.recordingFile;
       this.recordingFile = '';
+      try { await fileIo.unlink(recordingFile); } catch (_) {}
     }
   }
   hasRecording(): boolean { return this.recordingFile.length > 0; }
